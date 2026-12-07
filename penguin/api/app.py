@@ -4,9 +4,9 @@ Health proves the process, the database and the token path; chat answers through
 the orchestrator and streams its plan, its tools and its sources; knowledge
 imports, searches, reindexes and deletes the owner's own files; tools are
 declared with their permissions and executed only through the engine, after an
-approval bound to one exact call; tasks are queued, recovered and cancelled;
-and custody routes give the owner their data: privacy summary, audit trail,
-export, deletion and a gated erase.
+approval bound to one exact call that only the owner's local key can grant; tasks
+are queued, recovered and cancelled; and custody routes give the owner their
+data: privacy summary, audit trail, export, deletion and a gated erase.
 """
 
 from __future__ import annotations
@@ -30,16 +30,18 @@ from penguin.knowledge.library import OutsideTheLibrary
 from penguin.knowledge.pdf import UnsupportedPdf
 from penguin.memory import ConversationRepository
 from penguin.model import ChatMessage, build_adapter, probe_hardware
+from penguin.model.adapter import endpoint_report
 from penguin.observability import configure_logging, get_logger
 from penguin.planning import build_plan
 from penguin.privacy import DataCustodian, EraseRequiresConfirmation
 from penguin.privacy.data import ERASE_CONFIRMATION
 from penguin.reasoning import verify_plan
-from penguin.security import AuditLog
+from penguin.security import AuditLog, OwnerPresence
+from penguin.security.presence import HEADER as OWNER_HEADER
 from penguin.storage import Database
 from penguin.tasks import Quotas, TaskQueue, TaskRefused
 from penguin.tools import ApprovalStore, ToolEngine, default_registry
-from penguin.tools.approvals import DEFAULT_TTL_SECONDS
+from penguin.tools.approvals import DEFAULT_TTL_SECONDS, ApprovalRefused
 
 logger = get_logger("penguin.api")
 
@@ -111,6 +113,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     audit = AuditLog(database)
     custodian = DataCustodian(database, audit)
     library = KnowledgeLibrary(database, settings.docs_path, audit)
+    presence = OwnerPresence(settings.home)
+    presence.ensure()
     approvals = ApprovalStore(database, audit, ttl_seconds=DEFAULT_TTL_SECONDS)
     engine = ToolEngine(registry, audit, approvals=approvals, max_calls_per_minute=60)
     tasks = TaskQueue(database, audit, Quotas())
@@ -133,6 +137,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.registry = registry
     app.state.engine = engine
     app.state.approvals = approvals
+    app.state.presence = presence
     app.state.tasks = tasks
 
     def require_token(request: Request) -> None:
@@ -149,6 +154,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Missing or invalid API token.",
                 headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    def require_owner(request: Request) -> None:
+        """Granting an approval needs the owner's local key, not just the token.
+
+        The key is a file in the owner's own home with 0600 permissions, so this
+        proves presence at the machine — and nothing more than that.
+        """
+        presented = request.headers.get(OWNER_HEADER)
+        if not request.app.state.presence.verify(presented):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Granting an approval needs the owner's local key in the "
+                    f"'{OWNER_HEADER}' header."
+                ),
             )
 
     @app.exception_handler(HTTPException)
@@ -199,6 +220,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def models() -> dict[str, object]:
         return {
             "adapter": await adapter.health(),
+            "endpoint": endpoint_report(),
             "hardware": probe_hardware().as_dict(),
         }
 
@@ -308,6 +330,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "ttl_seconds": DEFAULT_TTL_SECONDS,
                 "single_use": True,
                 "bound_to": "tool, scope and every argument",
+                "grant_requires": "the owner's local key, not only the API token",
+                "owner_key_file": str(presence.path),
             },
             "note": "shell.run is not registered at all, and search.web is disabled.",
         }
@@ -328,16 +352,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=400,
                 detail="That tool is safe to call without approval; call it directly.",
             )
-        approval = approvals.request(body.tool, body.arguments, spec.scope)
+        try:
+            approval = approvals.request(body.tool, body.arguments, spec.scope)
+        except ApprovalRefused as error:
+            raise HTTPException(status_code=429, detail=str(error)) from error
         return {
             "approval": approval.as_dict(),
-            "next": "POST /api/v1/tools/approvals/{id}/approve to grant it",
+            "next": "POST /api/v1/tools/approvals/{id}/approve to grant it, with the owner's key",
             "expires_in_seconds": DEFAULT_TTL_SECONDS,
         }
 
     @app.post(
         "/api/v1/tools/approvals/{approval_id}/approve",
-        dependencies=[Depends(require_token)],
+        dependencies=[Depends(require_token), Depends(require_owner)],
     )
     def grant_approval(approval_id: str) -> dict[str, object]:
         approval = approvals.grant(approval_id)
@@ -352,7 +379,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post(
         "/api/v1/tools/approvals/{approval_id}/cancel",
-        dependencies=[Depends(require_token)],
+        dependencies=[Depends(require_token), Depends(require_owner)],
     )
     def cancel_approval(approval_id: str) -> dict[str, object]:
         if not approvals.cancel(approval_id):
@@ -455,9 +482,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
             "outbound_network": {
                 "model_adapter": adapter.name,
+                "endpoint": endpoint_report(),
                 "note": (
                     "The only outbound connection is to the model server you configure. "
-                    "With the stub adapter nothing leaves the machine."
+                    "With the stub adapter nothing leaves the machine, and a host off "
+                    "this machine is refused unless you allow it explicitly."
                 ),
             },
             "erase_confirmation_phrase": ERASE_CONFIRMATION,
