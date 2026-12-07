@@ -9,10 +9,11 @@ Three adapters exist:
 - ``StubModelAdapter``: deterministic text, no model, no network. Tests and a
   fresh install use it, so the whole request path is provable on a machine that
   cannot host a model.
-- ``OpenAICompatibleAdapter``: any server speaking the OpenAI chat-completions
+- ``OpenAICompatibleAdapter``: any server speaking the local chat-completions
   dialect over SSE — llama.cpp's server, Ollama, LM Studio. No account needed.
 - ``build_adapter``: picks one from configuration, never silently falling back
-  to a remote commercial API.
+  to a remote commercial API; a non-loopback URL is refused unless the owner
+  allows it explicitly.
 """
 
 from __future__ import annotations
@@ -22,7 +23,13 @@ import os
 from dataclasses import dataclass
 from typing import AsyncIterator, Protocol, Sequence
 
+from penguin.model.endpoint import EndpointRefused, classify, check
+
 DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"
+
+# The last endpoint that was refused, so the API can say why it fell back to the
+# stub instead of quietly using something else.
+LAST_REFUSAL: str | None = None
 
 
 @dataclass(frozen=True)
@@ -158,13 +165,36 @@ def build_adapter() -> ModelAdapter:
 
     ``PENGUIN_MODEL=stub`` (default) keeps a fresh install working with no
     model. ``PENGUIN_MODEL=local`` with ``PENGUIN_MODEL_URL`` and
-    ``PENGUIN_MODEL_NAME`` points at a local OpenAI-compatible server.
+    ``PENGUIN_MODEL_NAME`` points at a local server.
+
+    A URL that is not on this machine is refused unless the owner sets
+    ``PENGUIN_ALLOW_REMOTE_MODEL=1``: the refusal returns the stub adapter and
+    is kept in ``LAST_REFUSAL``, so nothing is sent anywhere by accident.
     """
+    global LAST_REFUSAL
+    LAST_REFUSAL = None
     choice = os.environ.get("PENGUIN_MODEL", "stub").strip().lower()
-    if choice in {"local", "openai-compatible", "llama.cpp", "ollama", "lmstudio"}:
-        return OpenAICompatibleAdapter(
-            base_url=os.environ.get("PENGUIN_MODEL_URL", DEFAULT_BASE_URL),
-            model=os.environ.get("PENGUIN_MODEL_NAME", "local-model"),
-            api_key=os.environ.get("PENGUIN_MODEL_KEY") or None,
-        )
-    return StubModelAdapter()
+    if choice not in {"local", "openai-compatible", "llama.cpp", "ollama", "lmstudio"}:
+        return StubModelAdapter()
+    url = os.environ.get("PENGUIN_MODEL_URL", DEFAULT_BASE_URL)
+    try:
+        checked = check(url)
+    except EndpointRefused as error:
+        LAST_REFUSAL = str(error)
+        return StubModelAdapter()
+    return OpenAICompatibleAdapter(
+        base_url=checked,
+        model=os.environ.get("PENGUIN_MODEL_NAME", "local-model"),
+        api_key=os.environ.get("PENGUIN_MODEL_KEY") or None,
+    )
+
+
+def endpoint_report() -> dict[str, object]:
+    """What the configured endpoint is, and whether it is allowed."""
+    url = os.environ.get("PENGUIN_MODEL_URL", DEFAULT_BASE_URL)
+    return {
+        "url": url,
+        "kind": classify(url),
+        "allowed": LAST_REFUSAL is None,
+        "refused_because": LAST_REFUSAL,
+    }
