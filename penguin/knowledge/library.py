@@ -19,10 +19,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from penguin.knowledge.embeddings import DIMENSIONS, cosine, embed
+from penguin.knowledge.pdf import UnsupportedPdf, extract_text
 from penguin.security import AuditLog
 from penguin.storage import Database
 
 TEXT_SUFFIXES = {".md", ".markdown", ".txt", ".rst"}
+PDF_SUFFIXES = {".pdf"}
 CHUNK_CHARS = 800
 MIN_SCORE = 0.06
 
@@ -141,12 +143,13 @@ class KnowledgeLibrary:
             raise OutsideTheLibrary(
                 f"Refusing {path!s}: the library only reads inside {self.root}."
             )
-        if resolved.suffix.lower() not in TEXT_SUFFIXES:
+        suffix = resolved.suffix.lower()
+        if suffix not in TEXT_SUFFIXES | PDF_SUFFIXES:
             raise OutsideTheLibrary(
-                f"Refusing {resolved.name}: only {', '.join(sorted(TEXT_SUFFIXES))} "
-                "are read for now."
+                f"Refusing {resolved.name}: only "
+                f"{', '.join(sorted(TEXT_SUFFIXES | PDF_SUFFIXES))} are read for now."
             )
-        text = resolved.read_text(encoding="utf-8", errors="replace")
+        text = self._read(resolved, suffix)
         chunks = chunk_text(text)
         document_id = uuid.uuid4().hex
         title = resolved.stem
@@ -176,6 +179,46 @@ class KnowledgeLibrary:
             "knowledge.import", subject=relative, detail=f"chunks={len(chunks)}"
         )
         return ImportedDocument(document_id, relative, title, len(chunks), imported_at)
+
+    def _read(self, path: Path, suffix: str) -> str:
+        if suffix in PDF_SUFFIXES:
+            return extract_text(path.read_bytes())
+        return path.read_text(encoding="utf-8", errors="replace")
+
+    def ingest_folder(self) -> dict[str, object]:
+        """Import every supported file inside the documents folder.
+
+        Nothing outside the folder is touched, and a file that cannot be read is
+        reported with its reason rather than silently skipped.
+        """
+        imported: list[dict[str, object]] = []
+        failed: list[dict[str, str]] = []
+        for path in sorted(self.root.rglob("*")):
+            if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES | PDF_SUFFIXES:
+                continue
+            try:
+                imported.append(self.import_file(path).as_dict())
+            except (OutsideTheLibrary, UnsupportedPdf, OSError) as error:
+                failed.append({"path": str(path.relative_to(self.root)), "reason": str(error)})
+        self.audit.record(
+            "knowledge.ingest",
+            subject="folder",
+            detail=f"imported={len(imported)} failed={len(failed)}",
+        )
+        return {"imported": imported, "failed": failed}
+
+    def reindex(self) -> dict[str, object]:
+        """Throw away the index, then read the folder again.
+
+        Used when files were removed or changed outside the platform. The index is
+        rebuilt from the files themselves, so the database is never the only copy
+        of what a document says.
+        """
+        with self.db.connection:
+            self.db.connection.execute("DELETE FROM knowledge_chunk")
+            self.db.connection.execute("DELETE FROM knowledge_document")
+        self.audit.record("knowledge.reindex", subject="all")
+        return self.ingest_folder()
 
     # ---- read ----------------------------------------------------------
     def documents(self) -> list[ImportedDocument]:
