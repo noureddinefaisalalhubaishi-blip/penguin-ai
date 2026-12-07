@@ -91,7 +91,9 @@ def test_the_api_lists_tools_with_their_permissions(settings):
     assert by_name["search.web"]["enabled"] is False
     assert by_name["files.read"]["handler"] is True
     assert by_name["search.web"]["handler"] is False
-    assert "owner's approval" in body["execution"]
+    assert "an approval for that exact call" in body["execution"]
+    assert body["approval"]["single_use"] is True
+    assert body["approval"]["ttl_seconds"] == 300
     assert "not registered" in body["note"]
 
 
