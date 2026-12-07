@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from penguin.api import create_app
 from penguin.knowledge import KnowledgeLibrary, cosine, embed
 from penguin.knowledge.library import OutsideTheLibrary, chunk_text
+from penguin.knowledge.pdf import UnsupportedPdf
 from penguin.security import AuditLog
 from penguin.storage import Database
 
@@ -133,3 +134,73 @@ def test_import_and_search_through_the_api(settings):
     document_id = imported.json()["document"]["id"]
     deleted = client.delete(f"/api/v1/knowledge/{document_id}", headers=headers)
     assert deleted.status_code == 200
+
+
+def a_pdf(*lines: str) -> bytes:
+    """A minimal PDF whose content stream draws the given text."""
+    import zlib
+
+    body = ("BT /F1 12 Tf " + " ".join(f"({line}) Tj" for line in lines) + " ET").encode()
+    stream = zlib.compress(body)
+    return (
+        b"%PDF-1.4\n1 0 obj\n<< /Length "
+        + str(len(stream)).encode()
+        + b" /Filter /FlateDecode >>\nstream\n"
+        + stream
+        + b"\nendstream\nendobj\ntrailer\n%%EOF\n"
+    )
+
+
+def test_a_pdf_is_read_into_text(library):
+    lib, root, _ = library
+    (root / "paper.pdf").write_bytes(a_pdf("Penguin AI runs locally.", "No vendor needed."))
+    document = lib.import_file("paper.pdf")
+    assert document.chunks == 1
+    found = lib.search("vendor needed")
+    assert found and found[0].path == "paper.pdf"
+
+
+def test_a_pdf_with_no_text_is_refused_with_a_reason(library):
+    lib, root, _ = library
+    (root / "scan.pdf").write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Type /XObject >>\nendobj\n")
+    with pytest.raises(UnsupportedPdf) as error:
+        lib.import_file("scan.pdf")
+    assert "OCR" in str(error.value) or "No extractable text" in str(error.value)
+
+
+def test_an_encrypted_pdf_is_refused(library):
+    lib, root, _ = library
+    (root / "locked.pdf").write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Encrypt 2 0 R >>\nendobj\n")
+    with pytest.raises(UnsupportedPdf):
+        lib.import_file("locked.pdf")
+
+
+def test_ingest_folder_reads_every_supported_file(library):
+    lib, root, _ = library
+    (root / "a.md").write_text(VOCAB, encoding="utf-8")
+    (root / "b.txt").write_text("A plain text note about penguins.", encoding="utf-8")
+    (root / "c.pdf").write_bytes(a_pdf("A paper about the planner."))
+    (root / "skip.png").write_bytes(b"\x89PNG")
+    result = lib.ingest_folder()
+    assert sorted(item["path"] for item in result["imported"]) == ["a.md", "b.txt", "c.pdf"]
+    assert result["failed"] == []
+
+
+def test_ingest_folder_reports_a_file_it_cannot_read(library):
+    lib, root, _ = library
+    (root / "scan.pdf").write_bytes(b"%PDF-1.4\nnothing here\n")
+    result = lib.ingest_folder()
+    assert result["imported"] == []
+    assert "scan.pdf" == result["failed"][0]["path"]
+
+
+def test_reindex_drops_a_file_removed_from_disk(library):
+    lib, root, _ = library
+    (root / "a.md").write_text(VOCAB, encoding="utf-8")
+    (root / "b.md").write_text("Another note about vendors.", encoding="utf-8")
+    lib.ingest_folder()
+    assert len(lib.documents()) == 2
+    (root / "b.md").unlink()
+    lib.reindex()
+    assert [document.path for document in lib.documents()] == ["a.md"]
+    assert lib.search("vendors") == []
