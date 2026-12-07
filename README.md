@@ -23,25 +23,27 @@ them is a required component.
 
 ## Status
 
-**Phases 0-4 built, in code and tested.** Phase 0 documents are complete.
-Phase 1 (foundation) is built: configuration, CLI, redacted logging, SQLite with
-versioned migrations (schema v2), and a versioned API with constant-time token
-auth. Phase 2 is built around a deterministic stub adapter and an
-OpenAI-compatible local adapter, with a hardware probe and SSE streaming; the
-built-in local runner is still missing. Phase 3 is built: a deterministic
-planner, mechanical verification, a central orchestrator, and `/api/v1/chat`
-answering through it. Phase 4 is built: text files and PDFs inside one folder
-are imported (and a scan or an encrypted PDF is refused with its reason),
+**Phases 0-5 built, in code and tested.** Phase 0 documents are complete.
+Phase 1 (foundation): configuration, CLI, redacted logging, SQLite with versioned
+migrations, and a versioned API with constant-time token auth. Phase 2: a
+deterministic stub adapter and an OpenAI-compatible local adapter, hardware
+probe, SSE streaming; the built-in local runner is still missing. Phase 3: a
+deterministic planner, mechanical verification, a central orchestrator, and
+`/api/v1/chat` answering through it. Phase 4: text files and PDFs inside one
+folder are imported (a scan or an encrypted PDF is refused with its reason),
 chunked, embedded locally and retrieved with `path#chunk-n` citations; every
 chat turn streams its sources, an answer that uses documents without citing
-them fails verification, and an answer that claims the documents said something
-when nothing was retrieved fails too. Ingesting the folder and reindexing it are
-owner actions. Phase 5 has its specification written and its registry
-declaring each tool with risk, scope and approval.
+them fails verification, and so does an answer that claims the documents said
+something when nothing was retrieved. Phase 5: a tool engine with six gates —
+registered and enabled, owner approval for every write, destructive or external
+call, schema validation with required arguments, path resolution confined to the
+declared scope, a timeout and an output cap, and one audit entry per call with
+the name, status, approval and duration and none of the content. `shell.run` is
+not registered, and `search.web` is disabled.
 
-Tests: `python3 -m pytest` -> 99 passed. Every gap above is also listed in
-`docs/PRIVACY.md`, `docs/ACCEPTANCE_CRITERIA.md` and `docs/KNOWLEDGE.md`
-rather than hidden.
+Tests: `python3 -m pytest` -> 118 passed. Remaining gaps are listed in
+`docs/PRIVACY.md`, `docs/ACCEPTANCE_CRITERIA.md` and `docs/KNOWLEDGE.md` rather
+than hidden.
 
 ## Documents
 
