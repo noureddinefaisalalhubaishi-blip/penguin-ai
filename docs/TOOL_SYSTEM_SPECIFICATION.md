@@ -156,10 +156,13 @@ record that an erase happened and holds no content.
   back to a thread timeout;
 - the call quota is per process, not per task, and resets on restart; the
   approval request rate (10 per minute) and pending list (20) are in the store;
-- the worker runs a task only when something calls it: `TaskWorker.run_once()`
-  claims one task, marks each step, resumes at the first unfinished one, and
-  parks the task when a step needs an approval. Nothing starts it on a timer yet,
-  and the planner does not fill tool arguments, so a runner must be supplied;
+- the worker stays manual **by the owner's decision**, not because it is
+  unfinished: `TaskWorker.run_once()` claims one task, marks each step, resumes at
+  the first unfinished one and parks the task when a step needs an approval. The
+  API never starts a worker and no timer or background loop exists, so a task runs
+  only when it is called, and it is recovered only by `POST /api/v1/tasks/recover`
+  (plus the requeue of interrupted tasks when the API starts). The planner does
+  not fill tool arguments, so a runner must be supplied by the caller;
 - `shell.run` is not registered at all; `search.web` is declared and disabled;
 - no external tool exists yet, so the `external` risk class has no live sample;
 - resource limits are counts and sizes, not memory or CPU accounting.

@@ -56,6 +56,8 @@ refused unless the owner sets `PENGUIN_ALLOW_REMOTE_MODEL=1`, tool handlers run 
 a child process that is killed when it overruns its deadline, every database
 write goes through one lock because `check_same_thread=False` does not make a
 connection thread-safe, and a worker resumes a task at its first unfinished step.
+The worker stays manual by the owner's decision: the API never starts it, there is
+no timer, and a task runs or is recovered only when it is called.
 
 Tests: `python3 -m pytest` -> 194 passed. Remaining gaps are listed in
 `docs/TOOL_SYSTEM_SPECIFICATION.md`, `docs/PRIVACY.md`,
