@@ -3,9 +3,10 @@
 Health proves the process, the database and the token path; chat answers through
 the orchestrator and streams its plan, its tools and its sources; knowledge
 imports, searches, reindexes and deletes the owner's own files; tools are
-declared with their permissions and executed only through the engine; and
-custody routes give the owner their data: privacy summary, audit trail, export,
-deletion and a gated erase.
+declared with their permissions and executed only through the engine, after an
+approval bound to one exact call; tasks are queued, recovered and cancelled;
+and custody routes give the owner their data: privacy summary, audit trail,
+export, deletion and a gated erase.
 """
 
 from __future__ import annotations
@@ -30,12 +31,15 @@ from penguin.knowledge.pdf import UnsupportedPdf
 from penguin.memory import ConversationRepository
 from penguin.model import ChatMessage, build_adapter, probe_hardware
 from penguin.observability import configure_logging, get_logger
+from penguin.planning import build_plan
 from penguin.privacy import DataCustodian, EraseRequiresConfirmation
 from penguin.privacy.data import ERASE_CONFIRMATION
 from penguin.reasoning import verify_plan
 from penguin.security import AuditLog
 from penguin.storage import Database
-from penguin.tools import ToolEngine, default_registry
+from penguin.tasks import Quotas, TaskQueue, TaskRefused
+from penguin.tools import ApprovalStore, ToolEngine, default_registry
+from penguin.tools.approvals import DEFAULT_TTL_SECONDS
 
 logger = get_logger("penguin.api")
 
@@ -57,6 +61,15 @@ class ImportRequest(BaseModel):
     path: str = Field(min_length=1, max_length=1000)
 
 
+class ToolCallRequest(BaseModel):
+    tool: str = Field(min_length=1, max_length=100)
+    arguments: dict[str, object] = Field(default_factory=dict)
+
+
+class TaskRequest(BaseModel):
+    goal: str = Field(min_length=1, max_length=4000)
+
+
 def _sse(payload: dict[str, object]) -> bytes:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
 
@@ -74,7 +87,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        # A task that was running when the last process stopped goes back in the
+        # queue; a running task is never left pretending to be alive.
+        recovered = app.state.tasks.recover()
         logger.info("penguin api started", extra={"event": "startup"})
+        if recovered["requeued"] or recovered["exhausted"]:
+            logger.info("tasks recovered", extra={"event": "task_recover"})
         try:
             yield
         finally:
@@ -93,7 +111,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     audit = AuditLog(database)
     custodian = DataCustodian(database, audit)
     library = KnowledgeLibrary(database, settings.docs_path, audit)
-    engine = ToolEngine(registry, audit)
+    approvals = ApprovalStore(database, audit, ttl_seconds=DEFAULT_TTL_SECONDS)
+    engine = ToolEngine(registry, audit, approvals=approvals, max_calls_per_minute=60)
+    tasks = TaskQueue(database, audit, Quotas())
     # The orchestrator reads the owner's own documents and runs only the tool
     # steps the engine allows, so a retrieved fact and a real action stay apart.
     orchestrator = Orchestrator(
@@ -112,6 +132,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.library = library
     app.state.registry = registry
     app.state.engine = engine
+    app.state.approvals = approvals
+    app.state.tasks = tasks
 
     def require_token(request: Request) -> None:
         """Every non-health route needs the bearer token.
@@ -280,10 +302,108 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "tools": engine.describe(),
             "execution": (
                 "the engine runs a read tool inside its scope; a write, destructive "
-                "or external tool is refused without the owner's approval for that call"
+                "or external tool is refused without an approval for that exact call"
             ),
+            "approval": {
+                "ttl_seconds": DEFAULT_TTL_SECONDS,
+                "single_use": True,
+                "bound_to": "tool, scope and every argument",
+            },
             "note": "shell.run is not registered at all, and search.web is disabled.",
         }
+
+    @app.post("/api/v1/tools/approvals", dependencies=[Depends(require_token)])
+    def request_approval(body: ToolCallRequest) -> dict[str, object]:
+        """Ask the owner to approve one exact call. Nothing runs here."""
+        spec = registry.get(body.tool)
+        if spec is None:
+            raise HTTPException(status_code=404, detail="Tool not registered.")
+        if not spec.enabled:
+            raise HTTPException(status_code=400, detail="That tool is disabled.")
+        problems = registry.validate(body.tool, body.arguments)
+        if problems:
+            raise HTTPException(status_code=422, detail="; ".join(problems))
+        if not spec.requires_approval:
+            raise HTTPException(
+                status_code=400,
+                detail="That tool is safe to call without approval; call it directly.",
+            )
+        approval = approvals.request(body.tool, body.arguments, spec.scope)
+        return {
+            "approval": approval.as_dict(),
+            "next": "POST /api/v1/tools/approvals/{id}/approve to grant it",
+            "expires_in_seconds": DEFAULT_TTL_SECONDS,
+        }
+
+    @app.post(
+        "/api/v1/tools/approvals/{approval_id}/approve",
+        dependencies=[Depends(require_token)],
+    )
+    def grant_approval(approval_id: str) -> dict[str, object]:
+        approval = approvals.grant(approval_id)
+        if approval is None:
+            raise HTTPException(status_code=404, detail="Approval not found.")
+        if approval.status != "granted":
+            raise HTTPException(
+                status_code=409,
+                detail=f"That approval is {approval.status} and cannot be granted.",
+            )
+        return {"approval": approval.as_dict()}
+
+    @app.post(
+        "/api/v1/tools/approvals/{approval_id}/cancel",
+        dependencies=[Depends(require_token)],
+    )
+    def cancel_approval(approval_id: str) -> dict[str, object]:
+        if not approvals.cancel(approval_id):
+            raise HTTPException(
+                status_code=409, detail="Only a pending approval can be cancelled."
+            )
+        return {"cancelled": approval_id}
+
+    @app.get("/api/v1/tools/approvals", dependencies=[Depends(require_token)])
+    def list_approvals(limit: int = 50) -> dict[str, object]:
+        return {
+            "approvals": [approval.as_dict() for approval in approvals.recent(limit)],
+            "expired_purged": approvals.purge_expired(),
+        }
+
+    @app.post("/api/v1/tools/call", dependencies=[Depends(require_token)])
+    def call_tool(body: ToolCallRequest) -> dict[str, object]:
+        """Run one declared tool through every gate of the engine."""
+        result = engine.call(body.tool, body.arguments)
+        return {"result": result.as_dict()}
+
+    @app.post("/api/v1/tasks", dependencies=[Depends(require_token)], status_code=201)
+    def create_task(body: TaskRequest) -> dict[str, object]:
+        plan = build_plan(body.goal)
+        steps = [
+            f"{step.title} ({step.tool})" if step.tool else step.title
+            for step in plan.steps
+        ]
+        try:
+            task = tasks.enqueue(body.goal, steps)
+        except TaskRefused as error:
+            raise HTTPException(status_code=429, detail=str(error)) from error
+        return {"task": task.as_dict()}
+
+    @app.get("/api/v1/tasks", dependencies=[Depends(require_token)])
+    def list_tasks(status_filter: str | None = None, limit: int = 50) -> dict[str, object]:
+        found = tasks.list(status_filter, limit)
+        return {"tasks": [task.as_dict() for task in found], "counts": tasks.counts()}
+
+    @app.post("/api/v1/tasks/{task_id}/cancel", dependencies=[Depends(require_token)])
+    def cancel_task(task_id: str) -> dict[str, object]:
+        task = tasks.cancel(task_id)
+        if task is None:
+            raise HTTPException(
+                status_code=409, detail="Task not found, or already finished."
+            )
+        return {"task": task.as_dict()}
+
+    @app.post("/api/v1/tasks/recover", dependencies=[Depends(require_token)])
+    def recover_tasks() -> dict[str, object]:
+        return {"recovered": tasks.recover(), "counts": tasks.counts()}
 
     @app.get("/api/v1/knowledge", dependencies=[Depends(require_token)])
     def list_documents() -> dict[str, object]:

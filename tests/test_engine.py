@@ -13,7 +13,7 @@ from penguin.core import Orchestrator
 from penguin.model import StubModelAdapter
 from penguin.security import AuditLog
 from penguin.storage import Database
-from penguin.tools import Risk, ToolEngine, ToolSpec, default_registry
+from penguin.tools import ApprovalStore, Risk, ToolEngine, ToolSpec, default_registry
 
 SECRET = "the owner's private sentence, which must never reach the log"
 
@@ -25,8 +25,18 @@ def engine(tmp_path):
     (root / "notes.md").write_text(f"# Notes\n{SECRET}", encoding="utf-8")
     database = Database(tmp_path / "penguin.db")
     registry = default_registry(str(root))
-    yield ToolEngine(registry, AuditLog(database)), registry, root, database
+    audit = AuditLog(database)
+    approvals = ApprovalStore(database, audit)
+    yield ToolEngine(registry, audit, approvals=approvals), registry, root, database
     database.close()
+
+
+def grant(tools, tool, arguments):
+    """The owner's yes, through the real flow: request, then grant."""
+    scope = tools.registry.get(tool).scope
+    approval = tools.approvals.request(tool, arguments, scope)
+    tools.approvals.grant(approval.id)
+    return approval
 
 
 def audit_entries(database):
@@ -76,9 +86,10 @@ def test_a_write_without_approval_is_refused_and_the_file_is_not_created(engine)
     assert not (root / "new.md").exists()
 
 
-def test_a_write_with_approval_succeeds(engine):
+def test_a_write_with_an_approval_for_that_call_succeeds(engine):
     tools, _, root, _ = engine
-    result = tools.call("files.write", {"path": "new.md", "text": "written"}, approved=True)
+    grant(tools, "files.write", {"path": "new.md", "text": "written"})
+    result = tools.call("files.write", {"path": "new.md", "text": "written"})
     assert result.ok is True
     assert result.approval == "granted"
     assert (root / "new.md").read_text(encoding="utf-8") == "written"
@@ -87,7 +98,8 @@ def test_a_write_with_approval_succeeds(engine):
 def test_a_delete_needs_approval_every_single_call(engine):
     tools, _, root, _ = engine
     (root / "gone.md").write_text("x", encoding="utf-8")
-    first = tools.call("files.delete", {"path": "gone.md"}, approved=True)
+    grant(tools, "files.delete", {"path": "gone.md"})
+    first = tools.call("files.delete", {"path": "gone.md"})
     assert first.ok is True
     (root / "gone2.md").write_text("x", encoding="utf-8")
     second = tools.call("files.delete", {"path": "gone2.md"})
@@ -96,16 +108,11 @@ def test_a_delete_needs_approval_every_single_call(engine):
 
 
 def test_an_approval_cannot_be_smuggled_in_the_arguments(engine):
-    """The only approval is the caller's argument, never a value in the payload."""
+    """An approval is a stored record, never a value in the payload."""
     tools, _, root, _ = engine
     refused = tools.call("files.write", {"path": "x.md", "text": "y", "approved": True})
     assert refused.status == "refused"
-    assert "approval" in refused.reason
-    smuggled = tools.call(
-        "files.write", {"path": "x.md", "text": "y", "approved": True}, approved=True
-    )
-    assert smuggled.status == "refused"
-    assert "does not take 'approved'" in smuggled.reason
+    assert "does not take 'approved'" in refused.reason
     assert not (root / "x.md").exists()
 
 
@@ -132,7 +139,7 @@ def test_invalid_inputs_are_refused_before_anything_runs(engine):
     assert tools.call("files.read", {}).status == "refused"
     assert tools.call("files.read", {"path": "notes.md", "extra": 1}).status == "refused"
     assert tools.call("files.read", {"path": 7}).status == "refused"
-    assert tools.call("files.write", {"path": "only.md"}, approved=True).status == "refused"
+    assert tools.call("files.write", {"path": "only.md"}).status == "refused"
     assert not (root / "only.md").exists()
 
 
@@ -183,7 +190,8 @@ def test_the_output_is_capped_with_a_stated_marker(engine):
 def test_the_audit_log_never_records_what_a_tool_saw(engine):
     tools, _, _, database = engine
     tools.call("files.read", {"path": "notes.md"})
-    tools.call("files.write", {"path": "out.md", "text": SECRET}, approved=True)
+    grant(tools, "files.write", {"path": "out.md", "text": SECRET})
+    tools.call("files.write", {"path": "out.md", "text": SECRET})
     text = " ".join(
         f"{entry.detail} {entry.subject} {entry.outcome}" for entry in audit_entries(database)
     )
