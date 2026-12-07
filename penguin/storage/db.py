@@ -9,7 +9,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _MIGRATIONS: dict[int, list[str]] = {
     1: [
@@ -48,7 +48,28 @@ _MIGRATIONS: dict[int, list[str]] = {
             detail TEXT NOT NULL DEFAULT ''
         )
         """,
-    ]
+    ],
+    2: [
+        """
+        CREATE TABLE IF NOT EXISTS knowledge_document (
+            id TEXT PRIMARY KEY,
+            path TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            imported_at TEXT NOT NULL,
+            chunks INTEGER NOT NULL DEFAULT 0
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS knowledge_chunk (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            document_id TEXT NOT NULL REFERENCES knowledge_document(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            text TEXT NOT NULL,
+            embedding BLOB NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_chunk_document ON knowledge_chunk(document_id, position)",
+    ],
 }
 
 
