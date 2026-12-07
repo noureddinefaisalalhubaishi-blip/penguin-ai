@@ -1,9 +1,9 @@
 """The local API. Versioned, authenticated, loopback by default.
 
 Routes prove the process, the database and the token path (health, settings),
-serve conversations and a streamed chat turn, and expose the plan the system
-would execute (``/api/v1/plan``). Tools and tasks follow and hang off the same
-versioned prefix.
+serve conversations and a streamed chat turn, expose the plan the system would
+execute (``/api/v1/plan``), and give the owner custody of their own data:
+privacy summary, audit trail, export, deletion and a gated erase.
 """
 
 from __future__ import annotations
@@ -25,7 +25,10 @@ from penguin.core import Orchestrator
 from penguin.memory import ConversationRepository
 from penguin.model import ChatMessage, build_adapter, probe_hardware
 from penguin.observability import configure_logging, get_logger
+from penguin.privacy import DataCustodian, EraseRequiresConfirmation
+from penguin.privacy.data import ERASE_CONFIRMATION
 from penguin.reasoning import verify_plan
+from penguin.security import AuditLog
 from penguin.storage import Database
 
 logger = get_logger("penguin.api")
@@ -38,6 +41,10 @@ class NewConversation(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=32000)
     conversation_id: str | None = None
+
+
+class EraseRequest(BaseModel):
+    confirmation: str = Field(min_length=1, max_length=64)
 
 
 def _sse(payload: dict[str, object]) -> bytes:
@@ -73,11 +80,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     conversations = ConversationRepository(database)
     adapter = build_adapter()
     orchestrator = Orchestrator(adapter)
+    audit = AuditLog(database)
+    custodian = DataCustodian(database, audit)
     app.state.settings = settings
     app.state.database = database
     app.state.conversations = conversations
     app.state.adapter = adapter
     app.state.orchestrator = orchestrator
+    app.state.audit = audit
+    app.state.custodian = custodian
 
     def require_token(request: Request) -> None:
         """Every non-health route needs the bearer token.
@@ -175,6 +186,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Conversation not found.")
 
         conversations.append(conversation_id, "user", body.message)
+        audit.record("chat.turn", subject=conversation_id, detail=f"adapter={adapter.name}")
         history = [
             ChatMessage(m.role, m.content) for m in conversations.messages(conversation_id)
         ]
@@ -188,6 +200,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     yield _sse({"event": "token", "text": piece})
             except Exception as error:  # noqa: BLE001 - reported, never a crash
                 logger.warning("chat failed", extra={"event": "chat_error"})
+                audit.record("chat.turn", subject=conversation_id, outcome="error")
                 yield _sse({"event": "error", "error": str(error)[:300]})
             finally:
                 if collected:
@@ -199,6 +212,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             media_type="text/event-stream",
             headers={"cache-control": "no-store", "x-conversation-id": conversation_id},
         )
+
+    @app.get("/api/v1/privacy", dependencies=[Depends(require_token)])
+    def privacy_summary() -> dict[str, object]:
+        """What is stored and where it goes. No personal content in the answer."""
+        return {
+            "stored": custodian.inventory(),
+            "storage": {
+                "database": str(settings.db_path),
+                "documents": str(settings.docs_path),
+                "local_only": True,
+            },
+            "outbound_network": {
+                "model_adapter": adapter.name,
+                "note": (
+                    "The only outbound connection is to the model server you configure. "
+                    "With the stub adapter nothing leaves the machine."
+                ),
+            },
+            "erase_confirmation_phrase": ERASE_CONFIRMATION,
+        }
+
+    @app.get("/api/v1/audit", dependencies=[Depends(require_token)])
+    def audit_entries(limit: int = 100) -> dict[str, object]:
+        return {"entries": [entry.as_dict() for entry in audit.recent(limit)]}
+
+    @app.get("/api/v1/data/export", dependencies=[Depends(require_token)])
+    def export_data() -> dict[str, object]:
+        return custodian.export()
+
+    @app.delete("/api/v1/conversations/{conversation_id}", dependencies=[Depends(require_token)])
+    def delete_conversation(conversation_id: str) -> dict[str, object]:
+        removed = custodian.delete_conversation(conversation_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+        return {"deleted": conversation_id}
+
+    @app.post("/api/v1/data/erase", dependencies=[Depends(require_token)])
+    def erase_data(body: EraseRequest) -> dict[str, object]:
+        try:
+            counts = custodian.erase(body.confirmation)
+        except EraseRequiresConfirmation as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"erased": counts}
 
     @app.get("/api/v1/health/details", dependencies=[Depends(require_token)])
     def health_details() -> dict[str, object]:
