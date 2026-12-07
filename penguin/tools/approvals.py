@@ -8,6 +8,10 @@ scope, or presenting the same approval twice all fail to match.
 Approvals expire. The default lifetime is five minutes, and an expired approval is
 refused and marked expired, so nothing waits around to be reused later.
 
+Spending one is a single conditional UPDATE whose changed-row count is checked,
+so two callers racing for the same approval cannot both succeed — inside one
+process or across two.
+
 Nothing here grants anything by itself: a request creates a *pending* record, the
 owner's explicit action sets it to granted, and the engine consumes it on the
 call. There is no path that approves silently.
@@ -21,10 +25,19 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from penguin.concurrency import write_lock
 from penguin.security import AuditLog
 from penguin.storage import Database
 
 DEFAULT_TTL_SECONDS = 300
+# One owner, one machine: enough room to approve what is in front of them, and
+# few enough that a loop cannot fill the table or the thread.
+MAX_REQUESTS_PER_MINUTE = 10
+MAX_PENDING = 20
+
+
+class ApprovalRefused(RuntimeError):
+    """A request was not accepted, with a reason the owner can read."""
 
 
 def _now() -> datetime:
@@ -81,6 +94,12 @@ class ApprovalStore:
         self.db = database
         self.audit = audit
         self.ttl_seconds = ttl_seconds
+        # The database connection is shared between FastAPI's worker threads.
+        # SQLite is not safe for concurrent use of one connection, so every
+        # write in this store passes through this lock; the conditional UPDATE
+        # below is what makes a double spend impossible across processes too.
+        self._write_lock = write_lock(database)
+        self.db.connection.execute("PRAGMA busy_timeout = 5000")
         self._ensure_schema()
 
     def _ensure_schema(self) -> None:
@@ -89,7 +108,7 @@ class ApprovalStore:
         It lives here rather than in a numbered migration so this module owns
         its own storage: creating it never touches an existing table.
         """
-        with self.db.connection:
+        with self._write_lock, self.db.connection:
             self.db.connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS tool_approval (
@@ -111,11 +130,12 @@ class ApprovalStore:
 
     # ---- request / grant ----------------------------------------------
     def request(self, tool: str, arguments: dict[str, object], scope: str) -> Approval:
+        self._check_request_limits(tool)
         approval_id = uuid.uuid4().hex
         created = _now()
         expires = created + timedelta(seconds=self.ttl_seconds)
         digest = fingerprint(tool, arguments, scope)
-        with self.db.connection:
+        with self._write_lock, self.db.connection:
             self.db.connection.execute(
                 "INSERT INTO tool_approval (id, tool, fingerprint, scope, status, "
                 "created_at, expires_at, used_at) VALUES (?, ?, ?, ?, 'pending', ?, ?, NULL)",
@@ -158,45 +178,84 @@ class ApprovalStore:
     def consume(
         self, tool: str, arguments: dict[str, object], scope: str
     ) -> tuple[bool, str]:
-        """Mark the matching granted approval used, or say why not.
+        """Spend exactly one granted approval for this exact call.
 
-        A different argument, a different scope or a second call with the same
-        approval returns ``(False, reason)`` — never a silent success.
+        The spend is a single conditional UPDATE — ``status = 'granted' AND
+        used_at IS NULL AND expires_at > now`` — and the number of rows it
+        changed is the answer. A row read a moment ago is never enough: if two
+        callers race, SQLite serialises the UPDATE and only one of them sees a
+        changed row, so the other is refused. No lock is trusted for this.
         """
         digest = fingerprint(tool, arguments, scope)
         rows = self.db.connection.execute(
-            "SELECT * FROM tool_approval WHERE tool = ? ORDER BY created_at DESC",
+            "SELECT id, status, fingerprint, expires_at FROM tool_approval WHERE tool = ? "
+            "ORDER BY created_at",
             (tool,),
         ).fetchall()
         if not rows:
             return False, f"'{tool}' has no approval for this call"
-        expired: set[str] = set()
-        for row in rows:
-            if self._expired(self._row(row)) and row["status"] in {"granted", "pending"}:
-                self._mark(row["id"], "expired")
-                expired.add(row["id"])
-        # The rows above were read before the expiry sweep, so they are checked
-        # again here: an expired approval is never a candidate.
-        candidates = [
-            row
-            for row in rows
-            if row["status"] == "granted"
-            and row["id"] not in expired
-            and row["fingerprint"] == digest
-        ]
+        candidates = [row for row in rows if row["fingerprint"] == digest]
         if not candidates:
-            used = [row for row in rows if row["status"] == "used" and row["fingerprint"] == digest]
-            if used:
-                return False, "this approval was already used"
             return False, "the approval does not match these arguments"
-        chosen = candidates[0]
-        with self.db.connection:
-            self.db.connection.execute(
-                "UPDATE tool_approval SET status = 'used', used_at = ? WHERE id = ?",
-                (_now().isoformat(timespec="seconds"), chosen["id"]),
+
+        now = _now()
+        for row in candidates:
+            if self._spend(row["id"], now):
+                self.audit.record(
+                    "tool.approval.consume", subject=tool, detail="status=used"
+                )
+                return True, ""
+
+        # Nothing was spent, so say why using what is in the table now.
+        statuses = {
+            row["status"]
+            for row in self.db.connection.execute(
+                "SELECT status FROM tool_approval WHERE tool = ? AND fingerprint = ?",
+                (tool, digest),
+            ).fetchall()
+        }
+        if "used" in statuses:
+            return False, "this approval was already used"
+        if "pending" in statuses:
+            return False, "the approval was never granted"
+        if "cancelled" in statuses:
+            return False, "the approval was cancelled"
+        return False, "the approval expired"
+
+    def _spend(self, approval_id: str, now: str) -> bool:
+        """True only when this call changed a granted, unused, unexpired row."""
+        with self._write_lock, self.db.connection:
+            cursor = self.db.connection.execute(
+                "UPDATE tool_approval SET status = 'used', used_at = ? "
+                "WHERE id = ? AND status = 'granted' AND used_at IS NULL "
+                "AND expires_at > ?",
+                (now, approval_id, now),
             )
-        self.audit.record("tool.approval.consume", subject=tool, detail="status=used")
-        return True, ""
+            return cursor.rowcount == 1
+
+    def _check_request_limits(self, tool: str) -> None:
+        """Few requests per minute, and a bounded pending list."""
+        moment = _now()
+        now = moment.isoformat(timespec="seconds")
+        minute_ago = (moment - timedelta(minutes=1)).isoformat(timespec="seconds")
+        recent = self.db.connection.execute(
+            "SELECT COUNT(*) AS n FROM tool_approval WHERE created_at > ?", (minute_ago,)
+        ).fetchone()["n"]
+        if recent >= MAX_REQUESTS_PER_MINUTE:
+            self.audit.record("tool.approval.request", subject=tool, outcome="refused")
+            raise ApprovalRefused(
+                f"{MAX_REQUESTS_PER_MINUTE} approvals were already requested in the last "
+                "minute; wait before asking again."
+            )
+        pending = self.db.connection.execute(
+            "SELECT COUNT(*) AS n FROM tool_approval WHERE status = 'pending' AND expires_at > ?",
+            (now,),
+        ).fetchone()["n"]
+        if pending >= MAX_PENDING:
+            self.audit.record("tool.approval.request", subject=tool, outcome="refused")
+            raise ApprovalRefused(
+                f"{pending} approvals are already waiting; grant or cancel one first."
+            )
 
     # ---- read ----------------------------------------------------------
     def get(self, approval_id: str) -> Approval | None:
@@ -213,7 +272,7 @@ class ApprovalStore:
 
     def purge_expired(self) -> int:
         cut = _now().isoformat(timespec="seconds")
-        with self.db.connection:
+        with self._write_lock, self.db.connection:
             cursor = self.db.connection.execute(
                 "UPDATE tool_approval SET status = 'expired' WHERE status IN ('pending', 'granted') "
                 "AND expires_at <= ?",
@@ -240,7 +299,7 @@ class ApprovalStore:
         return datetime.fromisoformat(record.expires_at) <= _now()
 
     def _mark(self, approval_id: str, status: str) -> None:
-        with self.db.connection:
+        with self._write_lock, self.db.connection:
             self.db.connection.execute(
                 "UPDATE tool_approval SET status = ? WHERE id = ?", (status, approval_id)
             )

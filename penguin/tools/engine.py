@@ -10,9 +10,11 @@ gates in order, each of which can refuse it:
    resolving, so ``..`` and symlinks cannot escape;
 4. approval: a write, destructive or external tool is refused unless a granted
    approval exists for *this exact call* — same tool, same arguments, same scope.
-   The approval is consumed by the call, so it cannot be reused, and it expires;
-5. the handler runs under a timeout, its output is capped, and a call quota
-   stops a runaway loop;
+   The approval is consumed by the call atomically, so it cannot be reused, and
+   it expires;
+5. the handler runs in its own process under a deadline — a handler that
+   overruns is killed, not merely stopped being awaited — its output is capped,
+   and a call quota stops a runaway loop;
 6. one audit entry is written with the name, the status, the approval and the
    duration — never the content, never the argument values.
 
@@ -23,12 +25,17 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from pathlib import Path
 
 from penguin.security import AuditLog
 from penguin.tools.approvals import ApprovalStore
+from penguin.tools.isolation import (
+    HandlerFailed,
+    IsolationUnavailable,
+    ToolTimeout,
+    run_isolated,
+)
 from penguin.tools.registry import Risk, ToolRegistry, ToolSpec
 
 DEFAULT_TIMEOUT_S = 10.0
@@ -197,12 +204,12 @@ class ToolEngine:
         try:
             output = self._run(name, scoped)
             self._calls.append(time.monotonic())
-        except FutureTimeout:
+        except ToolTimeout:
             return finish("error", "the call timed out", approval=approval)
-        except OSError as error:
-            return finish(
-                "error", f"{type(error).__name__}: {error.strerror or error}", approval=approval
-            )
+        except IsolationUnavailable:
+            return finish("refused", "this platform cannot stop a running tool", approval=approval)
+        except HandlerFailed as error:
+            return finish("error", str(error), approval=approval)
         except Exception as error:  # noqa: BLE001 - a refusal, never a crash
             return finish("error", type(error).__name__, approval=approval)
 
@@ -212,11 +219,10 @@ class ToolEngine:
         return finish("ok", output=output, approval=approval)
 
     def _run(self, name: str, arguments: dict[str, object]) -> str:
+        """One handler, isolated: a child process that can be killed."""
         timeout = self.timeouts.get(name, DEFAULT_TIMEOUT_S)
         handler = self.handlers[name]
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(handler, arguments)
-            return future.result(timeout=timeout)
+        return run_isolated(handler, arguments, timeout)
 
     def describe(self) -> list[dict[str, object]]:
         """The declared tools, with whether a handler is installed."""
