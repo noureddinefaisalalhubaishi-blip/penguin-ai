@@ -15,7 +15,7 @@ command that was actually run**. "It looks right" closes nothing.
 6. Every removal or destructive action is either gated by an explicit
    confirmation or absent.
 
-## Phase 0: documents
+## Phase 0 — documents
 
 - The eight Phase 0 documents exist in `docs/`: `MASTER_ARCHITECTURE`,
   `DEVELOPMENT_ROADMAP`, `HARDWARE_REQUIREMENTS`, `TECHNOLOGY_DECISIONS`,
@@ -23,22 +23,24 @@ command that was actually run**. "It looks right" closes nothing.
   `ACCEPTANCE_CRITERIA`.
 - No document promises a capability the code lacks; each gap is marked.
 
-## Phase 1: foundation
+## Phase 1 — foundation
 
-- `python3 -m penguin.cli status` prints the home, the database and the schema
-  version without a traceback.
+- `python3 -m penguin.cli status` (or `penguin status`) prints the home, the
+  database and the schema version without a traceback.
 - Token file exists with mode `0600`; a request without it is refused `401`.
 - Database migrations are idempotent: starting twice leaves one schema version.
 
-## Phase 2: local AI
+## Phase 2 — local AI
 
 - With no model configured, `/api/v1/chat` streams a stub answer end to end.
-- With `PENGUIN_MODEL=local` and a reachable local server, the same route streams
-  a real answer; `/api/v1/models` reports the adapter as available.
+- With `PENGUIN_MODEL=local` and a reachable local server, the same route streams a
+  real answer; `/api/v1/models` reports the adapter as available.
 - Nothing outside `PENGUIN_MODEL_URL` is contacted (verified by inspection: no
   other module imports an HTTP client).
+- A `PENGUIN_MODEL_URL` that is not on this machine is refused unless
+  `PENGUIN_ALLOW_REMOTE_MODEL=1` is set, and a refused endpoint sends nothing.
 
-## Phase 3: central intelligence
+## Phase 3 — central intelligence
 
 - `POST /api/v1/plan` returns intent, numbered steps, a verification result and
   whether it can run.
@@ -51,7 +53,7 @@ command that was actually run**. "It looks right" closes nothing.
 - Multi-turn context: the second turn sees the first, and the stored conversation
   contains every turn in order.
 
-## Phase 4: memory and knowledge
+## Phase 4 — memory and knowledge
 
 - Importing a text file stores it with its chunks; importing the same path twice
   leaves one document, not two.
@@ -61,32 +63,36 @@ command that was actually run**. "It looks right" closes nothing.
 - A path outside the documents folder is refused and the refusal is audited.
 - Export contains documents; erase removes them; the audit log survives an erase.
 
-## Phase 5: tools
+## Phase 5 — tools
 
 - The registry lists each tool with name, risk, scope and approval requirement.
 - A tool cannot be called outside its declared scope.
-- Every call is audited with its argument summary and outcome, never its content.
+- Every call is audited with its approval state, duration and outcome, never its
+  content and never an argument value.
 - A destructive tool call is refused without an approval step that names it.
+- Two callers racing for one approval: exactly one call runs.
+- Granting an approval needs the owner's local key, not only the API token.
 
-## Phase 6: tasks
+## Phase 6 — tasks
 
-- A multi-step task survives a restart and resumes at the step it stopped on.
+- A multi-step task survives a restart and resumes at the first step that did not
+  complete: the worker marks each step in the database and starts from there.
 - Cancelling stops further steps; the audit trail shows where it stopped.
 - No task performs an external action without an approval entry.
 
-## Phase 7: interface
+## Phase 7 — interface
 
 - Twelve sections exist and each reads from the local API.
 - The privacy panel's counts equal `/api/v1/privacy`.
 - Every API capability has a control; no control exists without an API call.
 
-## Phase 8: security
+## Phase 8 — security
 
 - Encryption at rest is either implemented and tested, or listed as a gap.
 - Backups restore to a working database, proven by a test.
 - Rate limiting and token rotation are tested, or listed as gaps.
 
-## Phases 9 and 10
+## Phases 9–10
 
 - A new tool pack can be added and enabled without touching core code, and is
   refused when it asks beyond its scope.

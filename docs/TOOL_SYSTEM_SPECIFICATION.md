@@ -12,24 +12,24 @@ Every tool declares, and nothing more than, this:
 |---|---|
 | `name` | stable id, `namespace.verb` (`files.read`, `search.web`) |
 | `description` | one sentence the owner reads in the interface |
-| `input_schema` | JSON-schema-like mapping of argument name to type and limits |
-| `risk` | `read`, `write`, `destructive` or `external` |
+| `input_schema` | JSON-schema-like mapping of argument name → type and limits |
+| `risk` | `read` · `write` · `destructive` · `external` |
 | `scope` | what it may touch: a folder, a host, nothing |
 | `requires_approval` | true when the effect cannot be undone |
 
 A tool that does not declare all six is **not registered**, and a plan that names
-an unregistered tool is **invalid**: the orchestrator refuses to run it rather
+an unregistered tool is **invalid** — the orchestrator refuses to run it rather
 than guessing an alternative.
 
 ## 2. Risk classes and what they mean
 
-- **read**: returns data already on the owner's machine, inside `scope`. No
+- **read** — returns data already on the owner's machine, inside `scope`. No
   approval; every call is audited.
-- **write**: creates or changes a file inside `scope`. Approval required before
+- **write** — creates or changes a file inside `scope`. Approval required before
   the first write of a task, and the exact path is shown.
-- **destructive**: deletes or overwrites. Approval required for **every** call,
+- **destructive** — deletes or overwrites. Approval required for **every** call,
   never remembered, never batched.
-- **external**: anything leaving the machine (network, message, upload). Off by
+- **external** — anything leaving the machine (network, message, upload). Off by
   default; approval required; the destination is shown before the call.
 
 ## 3. The plan gate
@@ -43,7 +43,7 @@ approval step. The refusal names the tool and the reason.
 ## 4. Scope enforcement
 
 A tool is constructed with a scope; it cannot widen it at call time. The files
-tool receives one root folder and refuses any resolved path outside it, the same
+tool receives one root folder and refuses any resolved path outside it — the same
 rule already enforced by the knowledge library, which refuses `/etc/hostname`. Path
 checks compare resolved paths, not strings, so `..` and symlinks cannot escape.
 
@@ -52,21 +52,24 @@ checks compare resolved paths, not strings, so `..` and symlinks cannot escape.
 Every call carries a timeout and a size cap declared by the tool, so one tool
 cannot hang the platform or fill the disk:
 
-- default timeout: 10 s for local reads, 30 s for external calls;
+- deadline: 10 s per call, per tool overridable;
+- a handler runs in its own process, and a handler that overruns is killed with
+  SIGKILL and reaped — the work stops, it is not merely stopped being awaited;
 - default output cap: 200 KB per call, truncated with a stated marker;
+- call quota: 60 calls per minute by default, in the API;
 - concurrency: one tool call at a time per task; no parallel writes.
 
 ## 6. Audit
 
 Every call writes one entry to the append-only audit log: action `tool.call`,
-subject `name`, outcome `ok`, `refused` or `error`, and a detail that names the
-approval and the duration, never file contents, never message text, never a
-token.
+subject `name`, outcome `ok` / `refused` / `error`, and a detail that names the
+approval state and the duration — never a path, never an argument value, never
+file contents, never message text, never a token.
 
 ## 7. What a tool may never do
 
 - read or write outside its declared scope;
-- run a shell command unless the tool *is* the shell tool, which is destructive
+- run a shell command unless the tool *is* the shell tool, which is `destroyed`
   by default and disabled in the shipped configuration;
 - send data to a network address the owner did not configure;
 - install a package, start a service, or change a system setting;
@@ -84,7 +87,9 @@ tools.
 ## 9. Status today (Phase 5, built and tested)
 
 The engine is implemented in `penguin/tools/engine.py`, the approval store in
-`penguin/tools/approvals.py`, and the queue in `penguin/tasks/queue.py`.
+`penguin/tools/approvals.py`, the queue in `penguin/tasks/queue.py`, the worker
+in `penguin/tasks/worker.py`, process isolation in `penguin/tools/isolation.py`
+and the owner key in `penguin/security/presence.py`.
 
 **What is enforced, in this order, on every call:**
 
@@ -113,6 +118,11 @@ following refusals true rather than hoped for:
 - an approval for another scope does not match;
 - an approval cannot be smuggled in the arguments: unknown keys are refused.
 
+Spending one is a single conditional UPDATE (`status = 'granted' AND used_at IS
+NULL AND expires_at > now`) whose changed-row count is checked, so a race cannot
+spend the same approval twice — twelve concurrent callers give one success and
+eleven refusals.
+
 There is no silent path: no function approves anything, and the engine has no
 `approved=True` shortcut.
 
@@ -125,24 +135,31 @@ loop ends visibly. A task waiting on an approval keeps waiting — and the appro
 it was waiting for has expired, so a restart grants nothing.
 
 **Quotas.** Waiting tasks (50), steps per task (12), attempts per task (3), calls
-per minute (60), handler timeout (10 s), output size (200 KB).
+per minute (60), handler timeout (10 s), output size (200 KB), approval requests
+per minute (10), pending approvals (20).
 
-**Custody.** Tasks, their steps and approvals are part of the owner's data: they
-appear in `/api/v1/privacy`, in `/api/v1/data/export`, and they are erased by
-`/api/v1/data/erase` with the confirmation phrase. The audit log keeps the record
-that an erase happened and holds no content.
+**Custody.** Tasks, their steps and approvals are part of the owner's data:
+they appear in `/api/v1/privacy`, in `/api/v1/data/export`, and they are erased
+by `/api/v1/data/erase` with the confirmation phrase. The audit log keeps the
+record that an erase happened and holds no content.
 
 **Remaining limitations, stated rather than hidden:**
 
-- approval is granted by the API with the same bearer token; there is no separate
-  owner-presence check (a passkey, a local prompt) behind the grant;
-- the timeout stops the caller from waiting, but a Python thread cannot be killed:
-  a handler that ignores the deadline keeps running in the background;
-- the call quota is per process, not per task, and resets on restart;
-- the queue has no worker of its own yet: tasks are claimed and finished by the
-  caller, so nothing runs a task automatically;
-- the `write` risk class still asks for approval on every call, not only the
-  first write of a task as section 2 describes;
+- grant and cancel need the owner's local key (`~/.penguin/owner.key`, mode 0600,
+  a `x-penguin-owner` header) on top of the token. That is presence at the
+  machine and a file permission, not a fingerprint and not biometrics: someone
+  with the owner's account access can use the key;
+- a handler runs in a child process and is killed with SIGKILL when it overruns,
+  so the work stops. It is not a sandbox: the child runs with the owner's own
+  permissions, and the scope checks are still what keeps it inside a folder;
+- on a platform without `fork()` the engine refuses the call rather than falling
+  back to a thread timeout;
+- the call quota is per process, not per task, and resets on restart; the
+  approval request rate (10 per minute) and pending list (20) are in the store;
+- the worker runs a task only when something calls it: `TaskWorker.run_once()`
+  claims one task, marks each step, resumes at the first unfinished one, and
+  parks the task when a step needs an approval. Nothing starts it on a timer yet,
+  and the planner does not fill tool arguments, so a runner must be supplied;
 - `shell.run` is not registered at all; `search.web` is declared and disabled;
 - no external tool exists yet, so the `external` risk class has no live sample;
 - resource limits are counts and sizes, not memory or CPU accounting.

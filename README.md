@@ -25,8 +25,8 @@ them is a required component.
 
 **Phases 0-5 built, in code and tested.** Phase 0 documents are complete.
 Phase 1 (foundation): configuration, CLI, redacted logging, SQLite with versioned
-migrations, and a versioned API with constant-time token auth. Phase 2: a
-deterministic stub adapter and an OpenAI-compatible local adapter, hardware
+migrations (schema v2; Phase 5 tables are created by their own modules), and a versioned API with constant-time token auth. Phase
+2: a deterministic stub adapter and a local OpenAI-compatible adapter, hardware
 probe, SSE streaming; the built-in local runner is still missing. Phase 3: a
 deterministic planner, mechanical verification, a central orchestrator, and
 `/api/v1/chat` answering through it. Phase 4: text files and PDFs inside one
@@ -48,7 +48,16 @@ requeues interrupted work and fails what is out of attempts, and quotas on
 waiting tasks, steps and attempts. `shell.run` is not registered, and
 `search.web` is disabled.
 
-Tests: `python3 -m pytest` -> 155 passed. Remaining gaps are listed in
+Phase 5 was then hardened after an audit of the repository: an approval is spent by
+a conditional UPDATE whose changed-row count is checked (so two callers cannot
+spend one approval), granting one needs the owner's local key from a `0600` file
+in their home — not just the API token — a model endpoint off the machine is
+refused unless the owner sets `PENGUIN_ALLOW_REMOTE_MODEL=1`, tool handlers run in
+a child process that is killed when it overruns its deadline, every database
+write goes through one lock because `check_same_thread=False` does not make a
+connection thread-safe, and a worker resumes a task at its first unfinished step.
+
+Tests: `python3 -m pytest` -> 194 passed. Remaining gaps are listed in
 `docs/TOOL_SYSTEM_SPECIFICATION.md`, `docs/PRIVACY.md`,
 `docs/ACCEPTANCE_CRITERIA.md` and `docs/KNOWLEDGE.md` rather than hidden.
 
@@ -58,7 +67,7 @@ Tests: `python3 -m pytest` -> 155 passed. Remaining gaps are listed in
 |---|---|
 | `docs/MASTER_ARCHITECTURE.md` | the subsystems, their boundaries, and the request path |
 | `docs/DEVELOPMENT_ROADMAP.md` | phases 0-10, one at a time, with exit criteria |
-| `docs/HARDWARE_REQUIREMENTS.md` | what the machine must have, measured rather than assumed |
+| `docs/HARDWARE_REQUIREMENTS.md` | what the machine must run on |
 | `docs/TECHNOLOGY_DECISIONS.md` | the stack, and why, as decision records |
 | `docs/SECURITY_ARCHITECTURE.md` | auth, permissions, sandboxing, audit, secrets |
 | `docs/MODEL_STRATEGY.md` | platform vs model vs future training programme |
