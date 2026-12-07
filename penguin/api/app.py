@@ -1,9 +1,9 @@
 """The local API. Versioned, authenticated, loopback by default.
 
-Routes prove the process, the database and the token path (health, settings),
-serve conversations and a streamed chat turn, expose the plan the system would
-execute, let the owner search their own files, and give them custody of their own
-data: privacy summary, audit trail, export, deletion and a gated erase.
+Health proves the process, the database and the token path; chat answers through
+the orchestrator and streams its plan; knowledge searches the owner's own files;
+tools are declared with their permissions; and custody routes give the owner
+their data: privacy summary, audit trail, export, deletion and a gated erase.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from penguin.privacy.data import ERASE_CONFIRMATION
 from penguin.reasoning import verify_plan
 from penguin.security import AuditLog
 from penguin.storage import Database
+from penguin.tools import default_registry
 
 logger = get_logger("penguin.api")
 
@@ -85,7 +86,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     conversations = ConversationRepository(database)
     adapter = build_adapter()
-    orchestrator = Orchestrator(adapter)
+    registry = default_registry(str(settings.docs_path))
+    orchestrator = Orchestrator(adapter, available_tools=registry.enabled())
     audit = AuditLog(database)
     custodian = DataCustodian(database, audit)
     library = KnowledgeLibrary(database, settings.docs_path, audit)
@@ -97,6 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.audit = audit
     app.state.custodian = custodian
     app.state.library = library
+    app.state.registry = registry
 
     def require_token(request: Request) -> None:
         """Every non-health route needs the bearer token.
@@ -174,19 +177,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """
         plan = await orchestrator.plan(body.message)
         check = verify_plan(plan, orchestrator.available_tools)
+        reason = orchestrator.blocked_reason(plan, check)
         return {
             "plan": plan.as_dict(),
             "verification": check.as_dict(),
-            "runnable": check.ok and not plan.needs_approval,
+            "runnable": reason is None,
+            "blocked_reason": reason,
         }
 
     @app.post("/api/v1/chat", dependencies=[Depends(require_token)])
     def chat(body: ChatRequest) -> StreamingResponse:
-        """One turn, streamed as server-sent events.
+        """One turn, streamed as server-sent events, produced by the orchestrator.
 
         The user's message is stored before generation starts, so an interrupted
-        stream never loses what was asked. The reply is stored as it finishes.
+        stream never loses what was asked. The plan is streamed before any
+        generation, a plan that cannot run is refused with its reason, and the
+        answer is verified before it is stored.
         """
+        if not body.message.strip():
+            raise HTTPException(status_code=422, detail="The message is empty.")
+
         conversation_id = body.conversation_id
         if conversation_id is None:
             conversation_id = conversations.create(title=body.message[:60])
@@ -203,9 +213,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             collected: list[str] = []
             try:
                 yield _sse({"event": "start", "conversation_id": conversation_id})
-                async for piece in adapter.stream(history):
-                    collected.append(piece)
-                    yield _sse({"event": "token", "text": piece})
+                async for event in orchestrator.stream(body.message, history):
+                    kind = event.get("event")
+                    if kind == "plan":
+                        yield _sse(
+                            {
+                                "event": "plan",
+                                "plan": event["plan"],
+                                "verification": event["verification"],
+                            }
+                        )
+                    elif kind == "refused":
+                        audit.record(
+                            "chat.refused", subject=conversation_id, outcome="refused"
+                        )
+                        yield _sse({"event": "refused", "reason": event["reason"]})
+                    elif kind == "token":
+                        collected.append(str(event["text"]))
+                        yield _sse({"event": "token", "text": event["text"]})
+                    elif kind == "verification":
+                        yield _sse(
+                            {"event": "verification", "verification": event["verification"]}
+                        )
             except Exception as error:  # noqa: BLE001 - reported, never a crash
                 logger.warning("chat failed", extra={"event": "chat_error"})
                 audit.record("chat.turn", subject=conversation_id, outcome="error")
@@ -220,6 +249,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             media_type="text/event-stream",
             headers={"cache-control": "no-store", "x-conversation-id": conversation_id},
         )
+
+    @app.get("/api/v1/tools", dependencies=[Depends(require_token)])
+    def list_tools() -> dict[str, object]:
+        """What tools exist, what each may touch, and what needs approval.
+
+        Declarations only: the engine is not wired, so nothing here can act.
+        """
+        return {
+            "tools": registry.describe(),
+            "execution": "declared only; the tool engine is not wired yet",
+            "note": (
+                "A write, destructive or external tool requires the owner's approval. "
+                "shell.run is not registered at all."
+            ),
+        }
 
     @app.get("/api/v1/knowledge", dependencies=[Depends(require_token)])
     def list_documents() -> dict[str, object]:

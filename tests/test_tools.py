@@ -1,0 +1,88 @@
+"""The tool registry: declarations, permissions, refusals — and no execution."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from penguin.api import create_app
+from penguin.tools import Risk, ToolRegistry, ToolSpec, default_registry
+from penguin.tools.registry import InvalidTool
+
+
+def a_spec(**overrides) -> ToolSpec:
+    fields = {
+        "name": "files.read",
+        "description": "Read one file.",
+        "input_schema": {"path": "string"},
+        "risk": Risk.READ,
+        "scope": "/documents",
+    }
+    fields.update(overrides)
+    return ToolSpec(**fields)
+
+
+def test_a_read_tool_needs_no_approval_and_a_delete_does():
+    assert a_spec().requires_approval is False
+    assert a_spec(risk=Risk.WRITE).requires_approval is True
+    assert a_spec(risk=Risk.DESTRUCTIVE).requires_approval is True
+    assert a_spec(risk=Risk.EXTERNAL).requires_approval is True
+
+
+def test_an_incomplete_declaration_is_refused():
+    registry = ToolRegistry()
+    for bad in (
+        a_spec(name="read"),
+        a_spec(description="   "),
+        a_spec(input_schema={}),
+        a_spec(scope=""),
+    ):
+        with pytest.raises(InvalidTool):
+            registry.register(bad)
+
+
+def test_a_name_cannot_be_registered_twice():
+    registry = ToolRegistry()
+    registry.register(a_spec())
+    with pytest.raises(InvalidTool):
+        registry.register(a_spec())
+
+
+def test_a_disabled_tool_is_invisible_to_the_planner():
+    registry = default_registry("/documents")
+    assert "search.web" in [spec["name"] for spec in registry.describe()]
+    assert "search.web" not in registry.enabled()
+
+
+def test_a_call_outside_the_declared_arguments_is_refused():
+    registry = default_registry("/documents")
+    assert registry.validate("files.read", {"path": "a.md"}) == []
+    assert registry.validate("files.read", {"image": "a.png"})
+    assert registry.validate("files.read", {"path": 7})
+
+
+def test_an_unknown_tool_is_refused():
+    assert ToolRegistry().validate("shell.run", {}) == ["'shell.run' is not registered"]
+
+
+def test_the_shipped_registry_declares_no_shell():
+    names = [spec["name"] for spec in default_registry("/documents").describe()]
+    assert "shell.run" not in names
+
+
+def test_the_api_lists_tools_with_their_permissions(settings):
+    body = (
+        TestClient(create_app(settings))
+        .get("/api/v1/tools", headers={"Authorization": f"Bearer {settings.api_token()}"})
+        .json()
+    )
+    by_name = {tool["name"]: tool for tool in body["tools"]}
+    assert by_name["files.read"]["requires_approval"] is False
+    assert by_name["files.write"]["requires_approval"] is True
+    assert by_name["files.delete"]["risk"] == "destructive"
+    assert by_name["files.delete"]["scope"] == str(settings.docs_path)
+    assert by_name["search.web"]["enabled"] is False
+    assert "not wired" in body["execution"]
+
+
+def test_the_api_refuses_the_tools_list_without_a_token(settings):
+    response = TestClient(create_app(settings)).get("/api/v1/tools")
+    assert response.status_code == 401
