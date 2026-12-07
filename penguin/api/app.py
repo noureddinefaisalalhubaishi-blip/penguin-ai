@@ -1,8 +1,9 @@
 """The local API. Versioned, authenticated, loopback by default.
 
-Phase 1 routes prove the process, the database and the token path. Phase 2 adds
-conversations and a streamed chat turn. Tools and tasks follow and hang off the
-same versioned prefix.
+Routes prove the process, the database and the token path (health, settings),
+serve conversations and a streamed chat turn, and expose the plan the system
+would execute (``/api/v1/plan``). Tools and tasks follow and hang off the same
+versioned prefix.
 """
 
 from __future__ import annotations
@@ -20,9 +21,11 @@ from pydantic import BaseModel, Field
 
 from penguin import __version__
 from penguin.config import Settings, get_settings
+from penguin.core import Orchestrator
 from penguin.memory import ConversationRepository
 from penguin.model import ChatMessage, build_adapter, probe_hardware
 from penguin.observability import configure_logging, get_logger
+from penguin.reasoning import verify_plan
 from penguin.storage import Database
 
 logger = get_logger("penguin.api")
@@ -69,10 +72,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     conversations = ConversationRepository(database)
     adapter = build_adapter()
+    orchestrator = Orchestrator(adapter)
     app.state.settings = settings
     app.state.database = database
     app.state.conversations = conversations
     app.state.adapter = adapter
+    app.state.orchestrator = orchestrator
 
     def require_token(request: Request) -> None:
         """Every non-health route needs the bearer token.
@@ -139,6 +144,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "adapter": await adapter.health(),
             "hardware": probe_hardware().as_dict(),
+        }
+
+    @app.post("/api/v1/plan", dependencies=[Depends(require_token)])
+    async def plan_request(body: ChatRequest) -> dict[str, object]:
+        """The plan this request would produce, and whether it can run yet.
+
+        Useful on its own: it shows what the system understood before anything
+        is spent on generation, and it names the tool a step is waiting for.
+        """
+        plan = await orchestrator.plan(body.message)
+        check = verify_plan(plan, orchestrator.available_tools)
+        return {
+            "plan": plan.as_dict(),
+            "verification": check.as_dict(),
+            "runnable": check.ok and not plan.needs_approval,
         }
 
     @app.post("/api/v1/chat", dependencies=[Depends(require_token)])
