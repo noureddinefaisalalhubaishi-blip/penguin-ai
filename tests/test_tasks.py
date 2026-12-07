@@ -169,3 +169,33 @@ def test_the_task_routes_need_the_token(settings):
     client = TestClient(create_app(settings))
     assert client.get("/api/v1/tasks").status_code == 401
     assert client.post("/api/v1/tasks", json={"goal": "x"}).status_code == 401
+
+
+def test_a_step_status_is_written_and_read_back(queue):
+    tasks, _ = queue
+    task = tasks.enqueue("one", ["first", "second"])
+    tasks.step(task.id, 0, "running")
+    assert tasks.get(task.id).steps[0].status == "running"
+    tasks.step(task.id, 0, "done")
+    assert tasks.get(task.id).steps[0].status == "done"
+    assert tasks.get(task.id).steps[1].status == "pending"
+
+
+def test_the_recover_route_reports_what_it_requeued(settings):
+    app = create_app(settings)
+    headers = {"Authorization": f"Bearer {settings.api_token()}"}
+    with TestClient(app) as client:
+        task = app.state.tasks.enqueue("one", ["step"])
+        app.state.tasks.claim()  # a process that "died" while running
+        response = client.post("/api/v1/tasks/recover", headers=headers).json()
+        assert response["recovered"] == {"requeued": 1, "exhausted": 0}
+        assert response["counts"]["queued"] == 1
+        assert app.state.tasks.get(task.id).status == "queued"
+
+
+def test_finishing_a_task_as_failed_keeps_the_reason(queue):
+    tasks, _ = queue
+    task = tasks.enqueue("one", ["step"])
+    failed = tasks.finish(task.id, "failed", "the disk is full")
+    assert failed.status == "failed"
+    assert failed.note == "the disk is full"

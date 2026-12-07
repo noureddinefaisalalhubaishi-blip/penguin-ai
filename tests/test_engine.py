@@ -113,6 +113,9 @@ def test_an_approval_cannot_be_smuggled_in_the_arguments(engine):
     refused = tools.call("files.write", {"path": "x.md", "text": "y", "approved": True})
     assert refused.status == "refused"
     assert "does not take 'approved'" in refused.reason
+    smuggled = tools.call("files.write", {"path": "x.md", "text": "y", "approved": True})
+    assert smuggled.status == "refused"
+    assert "does not take 'approved'" in smuggled.reason
     assert not (root / "x.md").exists()
 
 
@@ -260,3 +263,71 @@ def test_the_engine_lists_whether_each_tool_has_a_handler(engine):
     assert described["files.read"]["handler"] is True
     assert described["search.web"]["handler"] is False
     assert described["files.delete"]["requires_approval"] is True
+
+
+# ---- the timeout stops the work, it does not merely stop waiting ----------
+
+def slow_writer(path):
+    """Module-level, so the isolated child can run it."""
+    import time
+
+    time.sleep(0.6)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("finished anyway")
+    return "done"
+
+
+def test_a_killed_handler_does_not_finish_its_work(engine):
+    """A thread timeout would let this write happen after the refusal."""
+    tools, registry, root, _ = engine
+    target = root / "late.txt"
+    registry.register(
+        ToolSpec(
+            name="test.slow_write",
+            description="Sleeps, then writes a file.",
+            input_schema={"path": "string"},
+            risk=Risk.READ,
+            scope=str(root),
+        )
+    )
+    strict = ToolEngine(
+        registry,
+        tools.audit,
+        handlers={"test.slow_write": slow_writer},
+        timeouts={"test.slow_write": 0.1},
+    )
+    result = strict.call("test.slow_write", {"path": "late.txt"})
+    assert result.status == "error"
+    assert result.reason == "the call timed out"
+
+    time.sleep(0.9)  # well past the handler's own sleep
+    assert not target.exists(), "the killed process must not have written anything"
+
+
+def test_a_handler_error_is_reported_without_a_traceback(engine):
+    def explode(arguments):
+        raise FileNotFoundError(2, "No such file or directory", "missing.txt")
+
+    tools, registry, root, _ = engine
+    registry.register(
+        ToolSpec(
+            name="test.explode",
+            description="Raises.",
+            input_schema={"path": "string"},
+            risk=Risk.READ,
+            scope=str(root),
+        )
+    )
+    broken = ToolEngine(registry, tools.audit, handlers={"test.explode": explode})
+    result = broken.call("test.explode", {})
+    assert result.status == "error"
+    assert "FileNotFoundError" in result.reason
+    assert "Traceback" not in result.reason
+
+
+def test_a_successful_call_comes_back_from_the_child(engine):
+    tools, _, _, _ = engine
+    result = tools.call("files.read", {"path": "notes.md"})
+    assert result.ok is True
+    assert SECRET in result.output
+    assert result.duration_ms >= 0
