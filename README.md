@@ -23,33 +23,39 @@ them is a required component.
 
 ## Status
 
-**Phases 0–4 started, in code and tested.** Phase 0 documents are complete.
+**Phases 0-4 built, in code and tested.** Phase 0 documents are complete.
 Phase 1 (foundation) is built: configuration, CLI, redacted logging, SQLite with
 versioned migrations (schema v2), and a versioned API with constant-time token
 auth. Phase 2 is built around a deterministic stub adapter and an
 OpenAI-compatible local adapter, with a hardware probe and SSE streaming; the
-built-in local runner is still missing. Phase 3 is built: a deterministic planner,
-mechanical verification, a central orchestrator and `POST /api/v1/plan`; routing
-`/api/v1/chat` through the orchestrator is in progress. Phase 4 has begun: text
-files inside one folder are imported, chunked, embedded locally and retrieved with
-`path#chunk-n` citations, and answers without a source must say so. Phase 5 has
-its specification written and its registry starting.
+built-in local runner is still missing. Phase 3 is built: a deterministic
+planner, mechanical verification, a central orchestrator, and `/api/v1/chat`
+answering through it. Phase 4 is built: text files and PDFs inside one folder
+are imported (and a scan or an encrypted PDF is refused with its reason),
+chunked, embedded locally and retrieved with `path#chunk-n` citations; every
+chat turn streams its sources, an answer that uses documents without citing
+them fails verification, and an answer that claims the documents said something
+when nothing was retrieved fails too. Ingesting the folder and reindexing it are
+owner actions. Phase 5 has its specification written and its registry
+declaring each tool with risk, scope and approval.
 
-Tests: `python3 -m pytest` → 65 passed. Every gap above is also listed in
-`docs/PRIVACY.md` and `docs/ACCEPTANCE_CRITERIA.md` rather than hidden.
+Tests: `python3 -m pytest` -> 99 passed. Every gap above is also listed in
+`docs/PRIVACY.md`, `docs/ACCEPTANCE_CRITERIA.md` and `docs/KNOWLEDGE.md`
+rather than hidden.
 
 ## Documents
 
 | Document | What it settles |
 |---|---|
 | `docs/MASTER_ARCHITECTURE.md` | the subsystems, their boundaries, and the request path |
-| `docs/DEVELOPMENT_ROADMAP.md` | phases 0–10, one at a time, with exit criteria |
+| `docs/DEVELOPMENT_ROADMAP.md` | phases 0-10, one at a time, with exit criteria |
 | `docs/HARDWARE_REQUIREMENTS.md` | what the machine must have, measured rather than assumed |
 | `docs/TECHNOLOGY_DECISIONS.md` | the stack, and why, as decision records |
 | `docs/SECURITY_ARCHITECTURE.md` | auth, permissions, sandboxing, audit, secrets |
 | `docs/MODEL_STRATEGY.md` | platform vs model vs future training programme |
 | `docs/TOOL_SYSTEM_SPECIFICATION.md` | the contract every tool must satisfy, designed for thousands |
 | `docs/ACCEPTANCE_CRITERIA.md` | what "done" means for each phase, testably |
+| `docs/KNOWLEDGE.md` | ingestion, chunking, retrieval, citations and their limits |
 | `docs/PRIVACY.md` | the owner's ten requirements, what exists and what is a gap |
 | `docs/IMPLEMENTATION_PLAN.md` | phases to completion, and the order of work |
 
