@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from penguin.concurrency import write_lock
 from penguin.storage import Database
 
 
@@ -55,7 +56,7 @@ class AuditLog:
         outcome: str = "ok",
         detail: str = "",
     ) -> None:
-        with self.db.connection:
+        with write_lock(self.db), self.db.connection:
             self.db.connection.execute(
                 "INSERT INTO audit_log (created_at, actor, action, subject, outcome, detail) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
