@@ -1,13 +1,16 @@
-"""The central intelligence: request → plan → work → verified result.
+"""The central intelligence: request → plan → retrieve → answer → verified result.
 
-Nothing here talks to a model API directly; it receives a ``ModelAdapter`` and a
-set of registered tool names. That is what keeps the core replaceable and
-testable: the tests give it the stub adapter and no tools.
+Nothing here talks to a model API directly; it receives a ``ModelAdapter``, a set
+of registered tool names and, optionally, the owner's knowledge library. That is
+what keeps the core replaceable and testable: the tests give it the stub adapter
+and no tools.
 
-Deliberate limits: a plan with a tool step, or with an approval step, is *not*
-executed. The orchestrator returns the plan and says what it would need.
-Executing tools arrives with the tool engine, and pretending now would be the
-exact false-success the project forbids.
+Two rules live here and are not negotiable:
+
+- an answer built from documents must carry the label of each source it used,
+  and the labels are shown to the owner as ``path#chunk-n``;
+- a plan with a tool step, or with an approval step, is *not* executed. The
+  orchestrator returns the plan and says what it would need.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
+from penguin.knowledge import KnowledgeLibrary, Source
 from penguin.model import ChatMessage, ModelAdapter
 from penguin.planning import Plan, StepKind, build_plan
 from penguin.reasoning import Verification, verify_answer, verify_plan
@@ -28,6 +32,7 @@ class OrchestratorResult:
     executed: bool
     blocked_reason: str | None = None
     history: list[ChatMessage] = field(default_factory=list)
+    sources: list[dict[str, object]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -36,6 +41,7 @@ class OrchestratorResult:
             "verification": self.verification.as_dict(),
             "executed": self.executed,
             "blocked_reason": self.blocked_reason,
+            "sources": self.sources,
         }
 
 
@@ -45,9 +51,11 @@ class Orchestrator:
         adapter: ModelAdapter,
         available_tools: set[str] | None = None,
         system_prompt: str | None = None,
+        library: KnowledgeLibrary | None = None,
     ) -> None:
         self.adapter = adapter
         self.available_tools = available_tools or set()
+        self.library = library
         self.system_prompt = system_prompt or (
             "You are PENGUIN AI, the owner's personal assistant. Answer directly "
             "and briefly. Never claim an action was performed unless it was."
@@ -73,16 +81,55 @@ class Orchestrator:
             )
         if tools:
             named = ", ".join(tool for tool in tools if tool)
-            return (
-                f"This plan needs the tool engine, which is not wired yet "
-                f"({named})."
-            )
+            return f"This plan needs the tool engine, which is not wired yet ({named})."
         return None
 
+    def gather(self, request: str, limit: int = 4) -> list[Source]:
+        """The owner's own documents that bear on this request, or none."""
+        if self.library is None:
+            return []
+        return self.library.search(request, limit=limit)
+
+    @staticmethod
+    def labels(count: int) -> list[str]:
+        return [f"[S{index + 1}]" for index in range(count)]
+
+    def knowledge_message(self, sources: list[Source]) -> ChatMessage | None:
+        """The context that keeps a retrieved fact apart from a guess.
+
+        The label of every source is given, and the model is told that a claim
+        without a label is unsupported. When nothing was retrieved the message
+        says so, so an answer cannot quietly invent what the documents say.
+        """
+        if self.library is None:
+            return None
+        if not sources:
+            return ChatMessage(
+                "system",
+                "No source matched in the owner's own documents. Do not claim "
+                "the documents say anything; say plainly that you found no "
+                "source for this.",
+            )
+        labels = self.labels(len(sources))
+        blocks = [
+            f"{label} {source.citation}\n{source.text[:1200]}"
+            for label, source in zip(labels, sources, strict=True)
+        ]
+        return ChatMessage(
+            "system",
+            "The owner's own documents, retrieved locally. Every fact you state "
+            "from them must carry its label, for example [S1]. Anything you "
+            "cannot cite is an assumption, and must be said to be one. Do not "
+            "add anything the sources do not say.\n\n" + "\n\n".join(blocks),
+        )
+
     def messages(
-        self, request: str, history: list[ChatMessage] | None = None
+        self,
+        request: str,
+        history: list[ChatMessage] | None = None,
+        sources: list[Source] | None = None,
     ) -> list[ChatMessage]:
-        """The context sent to the adapter: system prompt, history, request.
+        """The context sent to the adapter: system prompt, knowledge, history.
 
         History is passed in order and never rewritten; the owner's words are
         theirs. A system prompt of ``None`` means no system message at all.
@@ -90,6 +137,9 @@ class Orchestrator:
         messages: list[ChatMessage] = []
         if self.system_prompt:
             messages.append(ChatMessage("system", self.system_prompt))
+        knowledge = self.knowledge_message(list(sources or []))
+        if knowledge is not None:
+            messages.append(knowledge)
         messages.extend(history or [])
         messages.append(ChatMessage("user", request))
         return messages
@@ -99,15 +149,24 @@ class Orchestrator:
     ) -> AsyncIterator[dict[str, object]]:
         """One turn as a sequence of events, so a route can stream it.
 
-        Events: ``plan`` (what was understood, before any generation), ``token``
-        (a piece of the answer), ``refused`` (a plan that will not run, with the
-        reason), ``verification`` (the mechanical check of the answer) and
-        ``done``. There is no event that claims more than happened.
+        Events: ``plan`` (what was understood), ``sources`` (the owner's own
+        documents, with their citations), ``token``, ``refused`` (a plan that
+        will not run, with the reason), ``verification`` and ``done``. There is
+        no event that claims more than happened.
         """
         history = list(history or [])
         plan = await self.plan(request)
         check = verify_plan(plan, self.available_tools)
         yield {"event": "plan", "plan": plan.as_dict(), "verification": check.as_dict()}
+
+        sources = self.gather(request)
+        labels: list[str] | None = None
+        if self.library is not None:
+            labels = self.labels(len(sources))
+            yield {
+                "event": "sources",
+                "sources": [source.as_dict() for source in sources],
+            }
 
         reason = self.blocked_reason(plan, check)
         if reason is not None:
@@ -116,11 +175,12 @@ class Orchestrator:
             return
 
         collected: list[str] = []
-        async for piece in self.adapter.stream(self.messages(request, history)):
+        context = self.messages(request, history, sources)
+        async for piece in self.adapter.stream(context):
             collected.append(piece)
             yield {"event": "token", "text": piece}
         answer = "".join(collected).strip()
-        answer_check = verify_answer(request, answer, had_tools=False)
+        answer_check = verify_answer(request, answer, had_tools=False, sources=labels)
         yield {"event": "verification", "verification": answer_check.as_dict()}
         yield {"event": "done", "executed": answer_check.ok}
 
@@ -153,11 +213,13 @@ class Orchestrator:
                 history=history,
             )
 
+        sources = self.gather(request)
+        labels = self.labels(len(sources)) if self.library is not None else None
         collected: list[str] = []
-        async for piece in self.adapter.stream(self.messages(request, history)):
+        async for piece in self.adapter.stream(self.messages(request, history, sources)):
             collected.append(piece)
         answer = "".join(collected).strip()
-        answer_check = verify_answer(request, answer, had_tools=False)
+        answer_check = verify_answer(request, answer, had_tools=False, sources=labels)
         new_history = history + [
             ChatMessage("user", request),
             ChatMessage("assistant", answer),
@@ -169,4 +231,5 @@ class Orchestrator:
             executed=answer_check.ok,
             blocked_reason=None if answer_check.ok else "The answer failed verification.",
             history=new_history,
+            sources=[source.as_dict() for source in sources],
         )
