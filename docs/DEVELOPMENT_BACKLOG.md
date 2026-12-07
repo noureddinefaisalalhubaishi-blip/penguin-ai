@@ -148,3 +148,19 @@ only the approved scope is implemented.
   approved.
 - Status: deferred
 - Tests needed: a simulated platform without `fork()` refuses the call and says so.
+
+### B-009 — The hardware probe reports too little to choose a model
+
+- Part: `penguin/model/` (`probe_hardware`)
+- Priority: P3
+- Cause: it reports CPU count, total and available RAM, whether a GPU exists and the
+  platform name — nothing else.
+- Impact: choosing a model needs the OS version, the architecture, the GPU model,
+  its VRAM and the free disk space; today those are read by hand.
+- Reproduce: start the API on any machine and read `/api/v1/models`.
+- Proposed fix: add OS version, architecture, GPU name, VRAM and free disk to the
+  probe, read-only, with no new dependency and no command outside the standard
+  library; state "unknown" rather than guessing.
+- Status: new
+- Tests needed: the probe returns those fields on Linux, and reports "unknown" for
+  VRAM when no GPU is present.
