@@ -59,6 +59,10 @@ connection thread-safe, and a worker resumes a task at its first unfinished step
 The worker stays manual by the owner's decision: the API never starts it, there is
 no timer, and a task runs or is recovered only when it is called.
 
+Work follows `docs/PROJECT_DECISIONS.md` (D-008): a problem that is not critical is
+recorded in `docs/DEVELOPMENT_BACKLOG.md` and does not stop the current task; only a
+critical one stops the affected part at once.
+
 Tests: `python3 -m pytest` -> 194 passed. Remaining gaps are listed in
 `docs/TOOL_SYSTEM_SPECIFICATION.md`, `docs/PRIVACY.md`,
 `docs/ACCEPTANCE_CRITERIA.md` and `docs/KNOWLEDGE.md` rather than hidden.
@@ -78,6 +82,8 @@ Tests: `python3 -m pytest` -> 194 passed. Remaining gaps are listed in
 | `docs/KNOWLEDGE.md` | ingestion, chunking, retrieval, citations and their limits |
 | `docs/PRIVACY.md` | the owner's ten requirements, what exists and what is a gap |
 | `docs/IMPLEMENTATION_PLAN.md` | phases to completion, and the order of work |
+| `docs/DEVELOPMENT_BACKLOG.md` | every issue found: priority, status, and the test its fix needs |
+| `docs/PROJECT_DECISIONS.md` | the owner's decisions, and ideas recorded but not approved |
 
 ## License
 
