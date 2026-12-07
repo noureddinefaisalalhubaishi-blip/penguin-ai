@@ -1,26 +1,44 @@
 """The local API. Versioned, authenticated, loopback by default.
 
-Routes are deliberately few in Phase 1: health proves the process, the database
-and the token path work; settings proves authentication and redaction. Chat,
-tools and tasks arrive in later phases and hang off the same versioned prefix.
+Phase 1 routes prove the process, the database and the token path. Phase 2 adds
+conversations and a streamed chat turn. Tools and tasks follow and hang off the
+same versioned prefix.
 """
 
 from __future__ import annotations
 
 import hmac
+import json
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
 from penguin import __version__
 from penguin.config import Settings, get_settings
+from penguin.memory import ConversationRepository
+from penguin.model import ChatMessage, build_adapter, probe_hardware
 from penguin.observability import configure_logging, get_logger
 from penguin.storage import Database
 
 logger = get_logger("penguin.api")
+
+
+class NewConversation(BaseModel):
+    title: str = Field(default="", max_length=200)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=32000)
+    conversation_id: str | None = None
+
+
+def _sse(payload: dict[str, object]) -> bytes:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
 
 
 def _now() -> str:
@@ -49,8 +67,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="Independent local-first personal AI platform. Local API.",
         lifespan=lifespan,
     )
+    conversations = ConversationRepository(database)
+    adapter = build_adapter()
     app.state.settings = settings
     app.state.database = database
+    app.state.conversations = conversations
+    app.state.adapter = adapter
 
     def require_token(request: Request) -> None:
         """Every non-health route needs the bearer token.
@@ -91,6 +113,72 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         view = app.state.settings.public_view()
         view["database_health"] = database.health()
         return view
+
+    @app.post("/api/v1/conversations", dependencies=[Depends(require_token)], status_code=201)
+    def create_conversation(body: NewConversation) -> dict[str, str]:
+        return {"id": conversations.create(body.title)}
+
+    @app.get("/api/v1/conversations", dependencies=[Depends(require_token)])
+    def list_conversations() -> dict[str, object]:
+        return {"conversations": conversations.list()}
+
+    @app.get("/api/v1/conversations/{conversation_id}", dependencies=[Depends(require_token)])
+    def read_conversation(conversation_id: str) -> dict[str, object]:
+        if not conversations.exists(conversation_id):
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+        return {
+            "id": conversation_id,
+            "messages": [
+                {"role": m.role, "content": m.content, "created_at": m.created_at}
+                for m in conversations.messages(conversation_id)
+            ],
+        }
+
+    @app.get("/api/v1/models", dependencies=[Depends(require_token)])
+    async def models() -> dict[str, object]:
+        return {
+            "adapter": await adapter.health(),
+            "hardware": probe_hardware().as_dict(),
+        }
+
+    @app.post("/api/v1/chat", dependencies=[Depends(require_token)])
+    def chat(body: ChatRequest) -> StreamingResponse:
+        """One turn, streamed as server-sent events.
+
+        The user's message is stored before generation starts, so an interrupted
+        stream never loses what was asked. The reply is stored as it finishes.
+        """
+        conversation_id = body.conversation_id
+        if conversation_id is None:
+            conversation_id = conversations.create(title=body.message[:60])
+        elif not conversations.exists(conversation_id):
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+
+        conversations.append(conversation_id, "user", body.message)
+        history = [
+            ChatMessage(m.role, m.content) for m in conversations.messages(conversation_id)
+        ]
+
+        async def events() -> AsyncIterator[bytes]:
+            collected: list[str] = []
+            try:
+                yield _sse({"event": "start", "conversation_id": conversation_id})
+                async for piece in adapter.stream(history):
+                    collected.append(piece)
+                    yield _sse({"event": "token", "text": piece})
+            except Exception as error:  # noqa: BLE001 - reported, never a crash
+                logger.warning("chat failed", extra={"event": "chat_error"})
+                yield _sse({"event": "error", "error": str(error)[:300]})
+            finally:
+                if collected:
+                    conversations.append(conversation_id, "assistant", "".join(collected))
+                yield _sse({"event": "done", "conversation_id": conversation_id})
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"cache-control": "no-store", "x-conversation-id": conversation_id},
+        )
 
     @app.get("/api/v1/health/details", dependencies=[Depends(require_token)])
     def health_details() -> dict[str, object]:
