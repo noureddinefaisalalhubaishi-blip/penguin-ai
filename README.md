@@ -23,11 +23,20 @@ them is a required component.
 
 ## Status
 
-**Phase 0 — discovery and specification.** No application code yet, on purpose:
-the architecture, hardware envelope, technology choices, security model, model
-strategy, tool specification and acceptance criteria are being settled first.
-Phase 1 (foundation) begins only when these documents are complete and the
-owner has seen them.
+**Phases 0–4 started, in code and tested.** Phase 0 documents are complete.
+Phase 1 (foundation) is built: configuration, CLI, redacted logging, SQLite with
+versioned migrations (schema v2), and a versioned API with constant-time token
+auth. Phase 2 is built around a deterministic stub adapter and an
+OpenAI-compatible local adapter, with a hardware probe and SSE streaming; the
+built-in local runner is still missing. Phase 3 is built: a deterministic planner,
+mechanical verification, a central orchestrator and `POST /api/v1/plan`; routing
+`/api/v1/chat` through the orchestrator is in progress. Phase 4 has begun: text
+files inside one folder are imported, chunked, embedded locally and retrieved with
+`path#chunk-n` citations, and answers without a source must say so. Phase 5 has
+its specification written and its registry starting.
+
+Tests: `python3 -m pytest` → 65 passed. Every gap above is also listed in
+`docs/PRIVACY.md` and `docs/ACCEPTANCE_CRITERIA.md` rather than hidden.
 
 ## Documents
 
@@ -41,6 +50,8 @@ owner has seen them.
 | `docs/MODEL_STRATEGY.md` | platform vs model vs future training programme |
 | `docs/TOOL_SYSTEM_SPECIFICATION.md` | the contract every tool must satisfy, designed for thousands |
 | `docs/ACCEPTANCE_CRITERIA.md` | what "done" means for each phase, testably |
+| `docs/PRIVACY.md` | the owner's ten requirements, what exists and what is a gap |
+| `docs/IMPLEMENTATION_PLAN.md` | phases to completion, and the order of work |
 
 ## License
 
