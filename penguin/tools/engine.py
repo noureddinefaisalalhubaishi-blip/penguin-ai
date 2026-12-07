@@ -5,12 +5,14 @@ gates in order, each of which can refuse it:
 
 1. the name is registered and enabled — an unknown name, or ``shell.run``, is
    refused, so no shell exists to reach;
-2. approval: a write, destructive or external tool is refused unless the owner
-   approved *this* call, and an approval is never remembered or batched;
-3. the arguments match the declared schema, with required keys present;
-4. every path argument resolves inside the tool's declared scope, compared after
+2. the arguments match the declared schema, with required keys present;
+3. every path argument resolves inside the tool's declared scope, compared after
    resolving, so ``..`` and symlinks cannot escape;
-5. the handler runs under a timeout, and its output is capped;
+4. approval: a write, destructive or external tool is refused unless a granted
+   approval exists for *this exact call* — same tool, same arguments, same scope.
+   The approval is consumed by the call, so it cannot be reused, and it expires;
+5. the handler runs under a timeout, its output is capped, and a call quota
+   stops a runaway loop;
 6. one audit entry is written with the name, the status, the approval and the
    duration — never the content, never the argument values.
 
@@ -26,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from penguin.security import AuditLog
+from penguin.tools.approvals import ApprovalStore
 from penguin.tools.registry import Risk, ToolRegistry, ToolSpec
 
 DEFAULT_TIMEOUT_S = 10.0
@@ -114,19 +117,27 @@ class ToolEngine:
         handlers: dict[str, Callable[[dict[str, object]], str]] | None = None,
         timeouts: dict[str, float] | None = None,
         max_output: int = MAX_OUTPUT_BYTES,
+        approvals: ApprovalStore | None = None,
+        max_calls_per_minute: int | None = None,
     ) -> None:
         self.registry = registry
         self.audit = audit
         self.handlers = handlers or default_handlers()
         self.timeouts = timeouts or {}
         self.max_output = max_output
+        self.approvals = approvals
+        self.max_calls_per_minute = max_calls_per_minute
+        self._calls: list[float] = []
 
-    def call(
-        self,
-        name: str,
-        arguments: dict[str, object],
-        approved: bool = False,
-    ) -> ToolResult:
+    def _over_quota(self) -> bool:
+        """A window of one minute, so a loop cannot hammer a tool."""
+        if not self.max_calls_per_minute:
+            return False
+        now = time.monotonic()
+        self._calls = [stamp for stamp in self._calls if now - stamp < 60.0]
+        return len(self._calls) >= self.max_calls_per_minute
+
+    def call(self, name: str, arguments: dict[str, object]) -> ToolResult:
         started = time.monotonic()
         spec = self.registry.get(name)
 
@@ -154,30 +165,38 @@ class ToolEngine:
             return finish("refused", "the tool is not registered")
         if not spec.enabled:
             return finish("refused", "the tool is disabled", approval="refused")
-
-        approval = "not_required" if not spec.requires_approval else "refused"
-        if spec.requires_approval and not approved:
-            return finish(
-                "refused",
-                f"'{name}' needs the owner's approval for this call",
-                approval="refused",
-            )
-        approval = "granted" if spec.requires_approval else "not_required"
+        if self._over_quota():
+            return finish("refused", "the call quota for this minute is spent")
 
         problems = self.registry.validate(name, arguments)
         if problems:
-            return finish("refused", "; ".join(problems), approval=approval)
+            return finish("refused", "; ".join(problems), approval="refused")
         if not self.handlers.get(name):
-            return finish("refused", "no handler is installed", approval=approval)
+            return finish("refused", "no handler is installed", approval="refused")
 
+        scoped = dict(arguments)
         try:
-            scoped = dict(arguments)
             if "path" in scoped:
                 resolved = resolve_in_scope(spec.scope, str(scoped["path"]))
                 scoped["path"] = str(resolved)
-            output = self._run(name, scoped)
         except ScopeViolation as error:
-            return finish("refused", str(error), approval=approval)
+            return finish("refused", str(error), approval="refused")
+
+        if spec.requires_approval:
+            if self.approvals is None:
+                return finish(
+                    "refused", "no approval store is configured", approval="refused"
+                )
+            granted, reason = self.approvals.consume(name, arguments, spec.scope)
+            if not granted:
+                return finish("refused", reason, approval="refused")
+            approval = "granted"
+        else:
+            approval = "not_required"
+
+        try:
+            output = self._run(name, scoped)
+            self._calls.append(time.monotonic())
         except FutureTimeout:
             return finish("error", "the call timed out", approval=approval)
         except OSError as error:
