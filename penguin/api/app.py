@@ -1,9 +1,10 @@
 """The local API. Versioned, authenticated, loopback by default.
 
 Health proves the process, the database and the token path; chat answers through
-the orchestrator and streams its plan; knowledge searches the owner's own files;
-tools are declared with their permissions; and custody routes give the owner
-their data: privacy summary, audit trail, export, deletion and a gated erase.
+the orchestrator and streams its plan and sources; knowledge imports, searches,
+reindexes and deletes the owner's own files; tools are declared with their
+permissions; and custody routes give the owner their data: privacy summary, audit
+trail, export, deletion and a gated erase.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from penguin.config import Settings, get_settings
 from penguin.core import Orchestrator
 from penguin.knowledge import KnowledgeLibrary
 from penguin.knowledge.library import OutsideTheLibrary
+from penguin.knowledge.pdf import UnsupportedPdf
 from penguin.memory import ConversationRepository
 from penguin.model import ChatMessage, build_adapter, probe_hardware
 from penguin.observability import configure_logging, get_logger
@@ -87,10 +89,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     conversations = ConversationRepository(database)
     adapter = build_adapter()
     registry = default_registry(str(settings.docs_path))
-    orchestrator = Orchestrator(adapter, available_tools=registry.enabled())
     audit = AuditLog(database)
     custodian = DataCustodian(database, audit)
     library = KnowledgeLibrary(database, settings.docs_path, audit)
+    # The orchestrator reads the owner's own documents for every turn, so a
+    # retrieved fact can be told apart from an assumption.
+    orchestrator = Orchestrator(
+        adapter, available_tools=registry.enabled(), library=library
+    )
     app.state.settings = settings
     app.state.database = database
     app.state.conversations = conversations
@@ -190,9 +196,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """One turn, streamed as server-sent events, produced by the orchestrator.
 
         The user's message is stored before generation starts, so an interrupted
-        stream never loses what was asked. The plan is streamed before any
-        generation, a plan that cannot run is refused with its reason, and the
-        answer is verified before it is stored.
+        stream never loses what was asked. The plan and the retrieved sources are
+        streamed before any generation, a plan that cannot run is refused with
+        its reason, and the answer is verified before it is stored.
         """
         if not body.message.strip():
             raise HTTPException(status_code=422, detail="The message is empty.")
@@ -223,6 +229,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 "verification": event["verification"],
                             }
                         )
+                    elif kind == "sources":
+                        found = event["sources"]
+                        if found:
+                            audit.record(
+                                "knowledge.use",
+                                subject=conversation_id,
+                                detail=f"sources={len(found)}",
+                            )
+                        yield _sse({"event": "sources", "sources": found})
                     elif kind == "refused":
                         audit.record(
                             "chat.refused", subject=conversation_id, outcome="refused"
@@ -277,11 +292,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def import_document(body: ImportRequest) -> dict[str, object]:
         try:
             document = library.import_file(body.path)
-        except OutsideTheLibrary as error:
+        except (OutsideTheLibrary, UnsupportedPdf) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         except FileNotFoundError as error:
             raise HTTPException(status_code=404, detail=f"Not found: {body.path}") from error
         return {"document": document.as_dict()}
+
+    @app.post("/api/v1/knowledge/ingest", dependencies=[Depends(require_token)])
+    def ingest_folder() -> dict[str, object]:
+        """Read every supported file inside the documents folder."""
+        return library.ingest_folder()
+
+    @app.post("/api/v1/knowledge/reindex", dependencies=[Depends(require_token)])
+    def reindex() -> dict[str, object]:
+        """Rebuild the index from the files, after changes made outside PENGUIN."""
+        return library.reindex()
 
     @app.get("/api/v1/knowledge/search", dependencies=[Depends(require_token)])
     def search_knowledge(q: str, limit: int = 5) -> dict[str, object]:
