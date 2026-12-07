@@ -1,0 +1,216 @@
+"""The tool engine: the only code in PENGUIN that acts on anything.
+
+A declared tool (see ``registry``) becomes a *call* here, and a call passes six
+gates in order, each of which can refuse it:
+
+1. the name is registered and enabled — an unknown name, or ``shell.run``, is
+   refused, so no shell exists to reach;
+2. approval: a write, destructive or external tool is refused unless the owner
+   approved *this* call, and an approval is never remembered or batched;
+3. the arguments match the declared schema, with required keys present;
+4. every path argument resolves inside the tool's declared scope, compared after
+   resolving, so ``..`` and symlinks cannot escape;
+5. the handler runs under a timeout, and its output is capped;
+6. one audit entry is written with the name, the status, the approval and the
+   duration — never the content, never the argument values.
+
+A refusal is a result, not an exception: a caller sees why nothing happened.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from dataclasses import dataclass
+from pathlib import Path
+
+from penguin.security import AuditLog
+from penguin.tools.registry import Risk, ToolRegistry, ToolSpec
+
+DEFAULT_TIMEOUT_S = 10.0
+MAX_OUTPUT_BYTES = 200_000
+TRUNCATED = "\n[output truncated: the tool sent more than the limit]"
+
+
+class ScopeViolation(ValueError):
+    """Raised by a handler when a path is not inside its scope."""
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    name: str
+    status: str  # "ok" | "refused" | "error"
+    output: str = ""
+    reason: str = ""
+    approval: str = "not_required"  # "not_required" | "granted" | "refused"
+    duration_ms: int = 0
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "ok"
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "status": self.status,
+            "approval": self.approval,
+            "duration_ms": self.duration_ms,
+            "reason": self.reason,
+            "output": self.output,
+        }
+
+
+def resolve_in_scope(scope: str, path: str) -> Path:
+    """The resolved path, or ``ScopeViolation`` when it leaves the scope."""
+    root = Path(scope).resolve()
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    resolved = candidate.resolve()
+    if resolved != root and root not in resolved.parents:
+        raise ScopeViolation(f"'{path}' is outside {root}.")
+    return resolved
+
+
+def _read(arguments: dict[str, object]) -> str:
+    path = Path(str(arguments["path"]))
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _list(arguments: dict[str, object]) -> str:
+    path = Path(str(arguments["path"]))
+    names = sorted(item.name + ("/" if item.is_dir() else "") for item in path.iterdir())
+    return "\n".join(names)
+
+
+def _write(arguments: dict[str, object]) -> str:
+    path = Path(str(arguments["path"]))
+    path.write_text(str(arguments["text"]), encoding="utf-8")
+    return f"wrote {path.name}"
+
+
+def _delete(arguments: dict[str, object]) -> str:
+    path = Path(str(arguments["path"]))
+    path.unlink()
+    return f"deleted {path.name}"
+
+
+def default_handlers() -> dict[str, Callable[[dict[str, object]], str]]:
+    """The four file handlers. Every one receives a resolved path."""
+    return {
+        "files.read": _read,
+        "files.list": _list,
+        "files.write": _write,
+        "files.delete": _delete,
+    }
+
+
+class ToolEngine:
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        audit: AuditLog,
+        handlers: dict[str, Callable[[dict[str, object]], str]] | None = None,
+        timeouts: dict[str, float] | None = None,
+        max_output: int = MAX_OUTPUT_BYTES,
+    ) -> None:
+        self.registry = registry
+        self.audit = audit
+        self.handlers = handlers or default_handlers()
+        self.timeouts = timeouts or {}
+        self.max_output = max_output
+
+    def call(
+        self,
+        name: str,
+        arguments: dict[str, object],
+        approved: bool = False,
+    ) -> ToolResult:
+        started = time.monotonic()
+        spec = self.registry.get(name)
+
+        def finish(
+            status: str, reason: str = "", output: str = "", approval: str = "not_required"
+        ) -> ToolResult:
+            duration = int((time.monotonic() - started) * 1000)
+            result = ToolResult(
+                name=name,
+                status=status,
+                output=output,
+                reason=reason,
+                approval=approval,
+                duration_ms=duration,
+            )
+            self.audit.record(
+                "tool.call",
+                subject=name,
+                outcome=status,
+                detail=f"approval={approval} duration_ms={duration}",
+            )
+            return result
+
+        if spec is None:
+            return finish("refused", "the tool is not registered")
+        if not spec.enabled:
+            return finish("refused", "the tool is disabled", approval="refused")
+
+        approval = "not_required" if not spec.requires_approval else "refused"
+        if spec.requires_approval and not approved:
+            return finish(
+                "refused",
+                f"'{name}' needs the owner's approval for this call",
+                approval="refused",
+            )
+        approval = "granted" if spec.requires_approval else "not_required"
+
+        problems = self.registry.validate(name, arguments)
+        if problems:
+            return finish("refused", "; ".join(problems), approval=approval)
+        if not self.handlers.get(name):
+            return finish("refused", "no handler is installed", approval=approval)
+
+        try:
+            scoped = dict(arguments)
+            if "path" in scoped:
+                resolved = resolve_in_scope(spec.scope, str(scoped["path"]))
+                scoped["path"] = str(resolved)
+            output = self._run(name, scoped)
+        except ScopeViolation as error:
+            return finish("refused", str(error), approval=approval)
+        except FutureTimeout:
+            return finish("error", "the call timed out", approval=approval)
+        except OSError as error:
+            return finish(
+                "error", f"{type(error).__name__}: {error.strerror or error}", approval=approval
+            )
+        except Exception as error:  # noqa: BLE001 - a refusal, never a crash
+            return finish("error", type(error).__name__, approval=approval)
+
+        if len(output.encode("utf-8")) > self.max_output:
+            output = output.encode("utf-8")[: self.max_output].decode("utf-8", "ignore")
+            output += TRUNCATED
+        return finish("ok", output=output, approval=approval)
+
+    def _run(self, name: str, arguments: dict[str, object]) -> str:
+        timeout = self.timeouts.get(name, DEFAULT_TIMEOUT_S)
+        handler = self.handlers[name]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(handler, arguments)
+            return future.result(timeout=timeout)
+
+    def describe(self) -> list[dict[str, object]]:
+        """The declared tools, with whether a handler is installed."""
+        described = []
+        for spec in self.registry.describe():
+            described.append(dict(spec) | {"handler": bool(self.handlers.get(spec["name"]))})
+        return described
+
+    def permissions(self, spec: ToolSpec) -> dict[str, object]:
+        return {
+            "name": spec.name,
+            "risk": spec.risk.value,
+            "scope": spec.scope,
+            "requires_approval": spec.requires_approval,
+            "requires_approval_always": spec.risk is Risk.DESTRUCTIVE,
+        }
