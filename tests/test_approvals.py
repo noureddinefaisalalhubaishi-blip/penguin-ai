@@ -2,7 +2,7 @@
 
 Each test is an attempt to get past the approval gate: presenting nothing,
 presenting the same approval twice, changing an argument after granting it,
-pointing it at another scope, or waiting until it expires.
+pointing it at another scope, waiting until it expires, or calling from a crowd.
 """
 
 import pytest
@@ -113,7 +113,6 @@ def test_an_approval_does_not_cross_tools(world):
 def test_an_approval_for_another_scope_does_not_match(world):
     registry, root, database, audit = world
     engine, approvals = build(registry, database, audit)
-    scope = registry.get("files.write").scope
     approval = approvals.request("files.write", {"path": "a.md", "text": "x"}, "/elsewhere")
     approvals.grant(approval.id)
     result = engine.call("files.write", {"path": "a.md", "text": "x"})
@@ -194,9 +193,15 @@ def test_a_call_quota_stops_a_loop(world):
     assert "quota" in third.reason
 
 
+def owner_headers(settings, token="test-token"):
+    """Both proofs: the API token, and the owner's local key."""
+    key = (settings.home / "owner.key").read_text(encoding="utf-8").strip()
+    return {"Authorization": f"Bearer {token}", "x-penguin-owner": key}
+
+
 def test_the_api_approval_workflow_end_to_end(settings):
     client = TestClient(create_app(settings))
-    headers = {"Authorization": f"Bearer {settings.api_token()}"}
+    headers = owner_headers(settings)
     call = {"tool": "files.write", "arguments": {"path": "report.md", "text": "hello"}}
 
     pending = client.post("/api/v1/tools/approvals", json=call, headers=headers).json()
@@ -244,7 +249,7 @@ def test_the_api_refuses_to_approve_an_unregistered_tool(settings):
 
 def test_the_api_refuses_to_grant_an_unknown_approval(settings):
     client = TestClient(create_app(settings))
-    headers = {"Authorization": f"Bearer {settings.api_token()}"}
+    headers = owner_headers(settings)
     response = client.post("/api/v1/tools/approvals/nope/approve", headers=headers)
     assert response.status_code == 404
 
@@ -253,3 +258,223 @@ def test_the_approval_routes_need_the_token(settings):
     client = TestClient(create_app(settings))
     assert client.get("/api/v1/tools/approvals").status_code == 401
     assert client.post("/api/v1/tools/call", json={"tool": "files.read"}).status_code == 401
+
+
+# ---- concurrency: one approval, many callers -------------------------------
+
+def test_two_threads_cannot_spend_the_same_approval(world):
+    """The conditional UPDATE is the guarantee, not a prior status check."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    registry, root, database, audit = world
+    engine, approvals = build(registry, database, audit)
+    scope = registry.get("files.write").scope
+    grant(approvals, "files.write", {"path": "a.md", "text": "x"}, scope)
+
+    arguments = {"path": "a.md", "text": "x"}
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        outcomes = list(
+            pool.map(lambda _: approvals.consume("files.write", arguments, scope), range(12))
+        )
+    granted = [reason for ok, reason in outcomes if ok]
+    refused = [reason for ok, reason in outcomes if not ok]
+    assert len(granted) == 1
+    assert len(refused) == 11
+    assert all("already used" in reason for reason in refused)
+
+
+def test_concurrent_calls_write_the_file_once(world):
+    from concurrent.futures import ThreadPoolExecutor
+
+    registry, root, database, audit = world
+    engine, approvals = build(registry, database, audit)
+    scope = registry.get("files.write").scope
+    grant(approvals, "files.write", {"path": "once.md", "text": "one"}, scope)
+
+    def attempt(_):
+        return engine.call("files.write", {"path": "once.md", "text": "one"})
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(attempt, range(8)))
+    assert [result.status for result in results].count("ok") == 1
+    assert [result.status for result in results].count("refused") == 7
+    assert (root / "once.md").read_text(encoding="utf-8") == "one"
+
+
+def test_concurrent_requests_and_grants_stay_consistent(world):
+    from concurrent.futures import ThreadPoolExecutor
+
+    registry, root, database, audit = world
+    engine, approvals = build(registry, database, audit)
+    scope = registry.get("files.write").scope
+
+    def one(index):
+        arguments = {"path": f"f{index}.md", "text": "x"}
+        try:
+            approval = approvals.request("files.write", arguments, scope)
+        except Exception as error:  # the rate limit is an answer, not a crash
+            return ("refused", type(error).__name__)
+        approvals.grant(approval.id)
+        return ("ok", engine.call("files.write", arguments).status)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        outcomes = list(pool.map(one, range(6)))
+    assert all(status == "ok" for _, status in outcomes)
+
+
+# ---- request limits --------------------------------------------------------
+
+def test_the_request_rate_is_capped(world):
+    from penguin.tools.approvals import MAX_REQUESTS_PER_MINUTE, ApprovalRefused
+
+    registry, root, database, audit = world
+    engine, approvals = build(registry, database, audit)
+    scope = registry.get("files.write").scope
+    for index in range(MAX_REQUESTS_PER_MINUTE):
+        approvals.request("files.write", {"path": f"f{index}.md", "text": "x"}, scope)
+    with pytest.raises(ApprovalRefused) as error:
+        approvals.request("files.write", {"path": "one-too-many.md", "text": "x"}, scope)
+    assert "in the last" in str(error.value)
+
+
+def test_the_pending_list_is_capped(world):
+    from penguin.tools.approvals import MAX_PENDING, ApprovalRefused
+
+    registry, root, database, audit = world
+    engine, approvals = build(registry, database, audit)
+    scope = registry.get("files.write").scope
+    # Written straight into the table, so the per-minute limit is not involved.
+    from datetime import datetime, timedelta, timezone
+
+    soon = (datetime.now(timezone.utc) + timedelta(minutes=4)).isoformat(timespec="seconds")
+    old = "2000-01-01T00:00:00+00:00"
+    with database.connection:
+        for index in range(MAX_PENDING):
+            database.connection.execute(
+                "INSERT INTO tool_approval (id, tool, fingerprint, scope, status, "
+                "created_at, expires_at, used_at) VALUES (?, 'files.write', ?, ?, "
+                "'pending', ?, ?, NULL)",
+                (f"seed{index}", f"digest{index}", scope, old, soon),
+            )
+    with pytest.raises(ApprovalRefused) as error:
+        approvals.request("files.write", {"path": "over.md", "text": "x"}, scope)
+    assert "already waiting" in str(error.value)
+
+
+def test_the_api_answers_429_when_the_request_rate_is_spent(settings):
+    from penguin.tools.approvals import MAX_REQUESTS_PER_MINUTE
+
+    client = TestClient(create_app(settings))
+    headers = {"Authorization": f"Bearer {settings.api_token()}"}
+    for index in range(MAX_REQUESTS_PER_MINUTE):
+        client.post(
+            "/api/v1/tools/approvals",
+            json={"tool": "files.write", "arguments": {"path": f"a{index}.md", "text": "x"}},
+            headers=headers,
+        )
+    over = client.post(
+        "/api/v1/tools/approvals",
+        json={"tool": "files.write", "arguments": {"path": "over.md", "text": "x"}},
+        headers=headers,
+    )
+    assert over.status_code == 429
+
+
+# ---- owner presence --------------------------------------------------------
+
+def test_the_owner_key_is_created_with_0600_and_never_returned(settings):
+    client = TestClient(create_app(settings))
+    path = settings.home / "owner.key"
+    assert path.exists()
+    assert (path.stat().st_mode & 0o777) == 0o600
+    key = path.read_text(encoding="utf-8").strip()
+    assert len(key) > 20
+
+    tools = client.get(
+        "/api/v1/tools", headers={"Authorization": f"Bearer {settings.api_token()}"}
+    ).json()
+    assert key not in str(tools)
+    audit = client.get(
+        "/api/v1/audit", headers={"Authorization": f"Bearer {settings.api_token()}"}
+    ).json()
+    assert key not in str(audit)
+
+
+def test_granting_without_the_owner_key_is_forbidden(settings):
+    client = TestClient(create_app(settings))
+    token = {"Authorization": f"Bearer {settings.api_token()}"}
+    pending = client.post(
+        "/api/v1/tools/approvals",
+        json={"tool": "files.write", "arguments": {"path": "a.md", "text": "x"}},
+        headers=token,
+    ).json()["approval"]["id"]
+    response = client.post(f"/api/v1/tools/approvals/{pending}/approve", headers=token)
+    assert response.status_code == 403
+    assert "owner" in response.json()["error"].lower()
+
+
+def test_granting_with_a_wrong_owner_key_is_forbidden(settings):
+    client = TestClient(create_app(settings))
+    token = {"Authorization": f"Bearer {settings.api_token()}"}
+    pending = client.post(
+        "/api/v1/tools/approvals",
+        json={"tool": "files.write", "arguments": {"path": "b.md", "text": "x"}},
+        headers=token,
+    ).json()["approval"]["id"]
+    wrong = dict(token, **{"x-penguin-owner": "not-the-key"})
+    response = client.post(f"/api/v1/tools/approvals/{pending}/approve", headers=wrong)
+    assert response.status_code == 403
+    listing = client.get("/api/v1/tools/approvals", headers=token).json()["approvals"]
+    assert listing[0]["status"] == "pending", "a failed grant must change nothing"
+
+
+def test_cancelling_also_needs_the_owner_key(settings):
+    client = TestClient(create_app(settings))
+    token = {"Authorization": f"Bearer {settings.api_token()}"}
+    pending = client.post(
+        "/api/v1/tools/approvals",
+        json={"tool": "files.write", "arguments": {"path": "c.md", "text": "x"}},
+        headers=token,
+    ).json()["approval"]["id"]
+    denied = client.post(f"/api/v1/tools/approvals/{pending}/cancel", headers=token)
+    assert denied.status_code == 403
+    allowed = client.post(
+        f"/api/v1/tools/approvals/{pending}/cancel", headers=owner_headers(settings)
+    )
+    assert allowed.status_code == 200
+
+
+def test_the_owner_key_is_compared_in_constant_time():
+    import inspect
+
+    from penguin.security import presence
+
+    source = inspect.getsource(presence.OwnerPresence.verify)
+    assert "hmac.compare_digest" in source
+
+
+# ---- paths the audit found unexercised ------------------------------------
+
+def test_the_approvals_route_lists_what_exists_and_purges_the_expired(settings):
+    client = TestClient(create_app(settings))
+    token = {"Authorization": f"Bearer {settings.api_token()}"}
+    client.post(
+        "/api/v1/tools/approvals",
+        json={"tool": "files.write", "arguments": {"path": "a.md", "text": "x"}},
+        headers=token,
+    )
+    listed = client.get("/api/v1/tools/approvals", headers=token).json()
+    assert len(listed["approvals"]) == 1
+    assert listed["approvals"][0]["status"] == "pending"
+    assert listed["approvals"][0]["fingerprint"]
+    assert "expired_purged" in listed
+
+
+def test_an_approval_reports_whether_it_is_usable(world):
+    registry, root, database, audit = world
+    engine, approvals = build(registry, database, audit)
+    scope = registry.get("files.write").scope
+    approval = approvals.request("files.write", {"path": "a.md", "text": "x"}, scope)
+    assert approvals.get(approval.id).usable is False
+    approvals.grant(approval.id)
+    assert approvals.get(approval.id).usable is True
