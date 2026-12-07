@@ -100,3 +100,19 @@ def test_the_api_lists_tools_with_their_permissions(settings):
 def test_the_api_refuses_the_tools_list_without_a_token(settings):
     response = TestClient(create_app(settings)).get("/api/v1/tools")
     assert response.status_code == 401
+
+
+def test_the_engine_reports_a_tools_permissions(settings):
+    from penguin.security import AuditLog as _Audit
+    from penguin.storage import Database as _Db
+    from penguin.tools import ToolEngine
+
+    database = _Db(settings.db_path)
+    registry = default_registry(str(settings.docs_path))
+    engine = ToolEngine(registry, _Audit(database))
+    described = engine.permissions(registry.get("files.delete"))
+    assert described["risk"] == "destructive"
+    assert described["requires_approval"] is True
+    assert described["requires_approval_always"] is True
+    assert described["scope"] == str(settings.docs_path)
+    database.close()
