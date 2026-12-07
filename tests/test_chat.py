@@ -1,4 +1,4 @@
-"""Chat, conversations and model routes, driven by the stub adapter.
+"""Chat, conversations, models and planning, driven by the stub adapter.
 
 No model and no network: the stub keeps the whole path provable on any machine.
 """
@@ -117,3 +117,24 @@ def test_models_reports_the_adapter_and_the_measured_hardware(settings):
     assert body["adapter"]["available"] is True
     assert body["hardware"]["cpu_count"] >= 1
     assert body["hardware"]["total_ram_gb"] > 0
+
+
+def test_plan_endpoint_shows_what_would_run(settings):
+    c = client(settings)
+    body = c.post(
+        "/api/v1/plan",
+        headers=auth(settings),
+        json={"message": "read the notes then summarise them"},
+    ).json()
+    assert body["plan"]["intent"] == "action"
+    assert [s["tool"] for s in body["plan"]["steps"] if s["kind"] == "tool"] == ["files.read"]
+    assert body["runnable"] is False
+    assert body["verification"]["ok"] is False
+
+
+def test_plan_endpoint_marks_a_plain_question_runnable(settings):
+    body = client(settings).post(
+        "/api/v1/plan", headers=auth(settings), json={"message": "what is penguin?"}
+    ).json()
+    assert body["plan"]["intent"] == "question"
+    assert body["runnable"] is True
