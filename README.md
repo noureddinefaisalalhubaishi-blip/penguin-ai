@@ -34,16 +34,23 @@ folder are imported (a scan or an encrypted PDF is refused with its reason),
 chunked, embedded locally and retrieved with `path#chunk-n` citations; every
 chat turn streams its sources, an answer that uses documents without citing
 them fails verification, and so does an answer that claims the documents said
-something when nothing was retrieved. Phase 5: a tool engine with six gates —
-registered and enabled, owner approval for every write, destructive or external
-call, schema validation with required arguments, path resolution confined to the
-declared scope, a timeout and an output cap, and one audit entry per call with
-the name, status, approval and duration and none of the content. `shell.run` is
-not registered, and `search.web` is disabled.
+something when nothing was retrieved.
 
-Tests: `python3 -m pytest` -> 118 passed. Remaining gaps are listed in
-`docs/PRIVACY.md`, `docs/ACCEPTANCE_CRITERIA.md` and `docs/KNOWLEDGE.md` rather
-than hidden.
+Phase 5: a tool engine with six gates — registered and enabled, schema-validated
+with required arguments, paths resolved inside the declared scope, a per-minute
+call quota, a timeout and an output cap — and an approval granted for one exact
+call: bound to a fingerprint of the tool, the scope and the arguments,
+single-use, expired after five minutes, with no `approved=True` shortcut
+anywhere. A write, destructive or external tool cannot run without it. Phase 5
+also adds a persistent task queue with explicit states (`queued`, `running`,
+`waiting_approval`, `done`, `failed`, `cancelled`), recovery after a restart that
+requeues interrupted work and fails what is out of attempts, and quotas on
+waiting tasks, steps and attempts. `shell.run` is not registered, and
+`search.web` is disabled.
+
+Tests: `python3 -m pytest` -> 155 passed. Remaining gaps are listed in
+`docs/TOOL_SYSTEM_SPECIFICATION.md`, `docs/PRIVACY.md`,
+`docs/ACCEPTANCE_CRITERIA.md` and `docs/KNOWLEDGE.md` rather than hidden.
 
 ## Documents
 
@@ -55,7 +62,7 @@ than hidden.
 | `docs/TECHNOLOGY_DECISIONS.md` | the stack, and why, as decision records |
 | `docs/SECURITY_ARCHITECTURE.md` | auth, permissions, sandboxing, audit, secrets |
 | `docs/MODEL_STRATEGY.md` | platform vs model vs future training programme |
-| `docs/TOOL_SYSTEM_SPECIFICATION.md` | the contract every tool must satisfy, designed for thousands |
+| `docs/TOOL_SYSTEM_SPECIFICATION.md` | the contract every tool must satisfy, and what is built |
 | `docs/ACCEPTANCE_CRITERIA.md` | what "done" means for each phase, testably |
 | `docs/KNOWLEDGE.md` | ingestion, chunking, retrieval, citations and their limits |
 | `docs/PRIVACY.md` | the owner's ten requirements, what exists and what is a gap |
