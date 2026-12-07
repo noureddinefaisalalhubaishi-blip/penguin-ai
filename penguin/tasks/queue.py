@@ -14,15 +14,21 @@ startup, not left hanging as "running" forever. A task that has already been
 attempted the maximum number of times becomes ``failed`` with the reason kept, so
 a crash loop ends in a visible failure rather than an endless retry.
 
+Every write goes through the shared database write lock, because the connection
+is shared between FastAPI's threads and ``check_same_thread=False`` does not make
+it safe.
+
 Quotas are explicit and refuse at the door: the number of tasks waiting, the
 number of steps a task may hold, and the number of attempts per task.
 """
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from penguin.concurrency import write_lock
 from penguin.security import AuditLog
 from penguin.storage import Database
 
@@ -92,11 +98,13 @@ class TaskQueue:
         self.db = database
         self.audit = audit
         self.quotas = quotas or Quotas()
+        self._lock = write_lock(database)
+        self.db.connection.execute("PRAGMA busy_timeout = 5000")
         self._ensure_schema()
 
     def _ensure_schema(self) -> None:
         """The task tables, created once, idempotently; no migration is edited."""
-        with self.db.connection:
+        with self._lock, self.db.connection:
             self.db.connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS task (
@@ -141,11 +149,9 @@ class TaskQueue:
             raise TaskRefused(
                 f"{waiting} tasks are already waiting; finish or cancel one first."
             )
-        import uuid
-
         task_id = uuid.uuid4().hex
         stamp = _now()
-        with self.db.connection:
+        with self._lock, self.db.connection:
             self.db.connection.execute(
                 "INSERT INTO task (id, goal, status, created_at, updated_at, attempts, note) "
                 "VALUES (?, ?, ?, ?, ?, 0, '')",
@@ -170,7 +176,7 @@ class TaskQueue:
         if row["attempts"] >= self.quotas.max_attempts:
             self._set_status(row["id"], FAILED, "the attempt limit was reached")
             return self.claim()
-        with self.db.connection:
+        with self._lock, self.db.connection:
             self.db.connection.execute(
                 "UPDATE task SET status = ?, attempts = attempts + 1, updated_at = ? "
                 "WHERE id = ?",
@@ -187,6 +193,13 @@ class TaskQueue:
             raise TaskRefused(f"'{status}' is not a final state.")
         return self._set_status(task_id, status, note)
 
+    def resume(self, task_id: str) -> Task | None:
+        """Put a parked task back in the queue, keeping its step progress."""
+        current = self.get(task_id)
+        if current is None or current.status != WAITING_APPROVAL:
+            return None
+        return self._set_status(task_id, QUEUED, "resumed after an approval")
+
     def cancel(self, task_id: str) -> Task | None:
         current = self.get(task_id)
         if current is None or current.status in {DONE, FAILED, CANCELLED}:
@@ -194,7 +207,7 @@ class TaskQueue:
         return self._set_status(task_id, CANCELLED, "cancelled by the owner")
 
     def step(self, task_id: str, position: int, status: str) -> None:
-        with self.db.connection:
+        with self._lock, self.db.connection:
             self.db.connection.execute(
                 "UPDATE task_step SET status = ? WHERE task_id = ? AND position = ?",
                 (status, task_id, position),
@@ -274,7 +287,7 @@ class TaskQueue:
     def _set_status(self, task_id: str, status: str, note: str) -> Task | None:
         if self.get(task_id) is None:
             return None
-        with self.db.connection:
+        with self._lock, self.db.connection:
             self.db.connection.execute(
                 "UPDATE task SET status = ?, note = ?, updated_at = ? WHERE id = ?",
                 (status, note, _now(), task_id),
