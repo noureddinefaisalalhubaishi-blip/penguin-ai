@@ -2,8 +2,8 @@
 
 Routes prove the process, the database and the token path (health, settings),
 serve conversations and a streamed chat turn, expose the plan the system would
-execute (``/api/v1/plan``), and give the owner custody of their own data:
-privacy summary, audit trail, export, deletion and a gated erase.
+execute, let the owner search their own files, and give them custody of their own
+data: privacy summary, audit trail, export, deletion and a gated erase.
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ from pydantic import BaseModel, Field
 from penguin import __version__
 from penguin.config import Settings, get_settings
 from penguin.core import Orchestrator
+from penguin.knowledge import KnowledgeLibrary
+from penguin.knowledge.library import OutsideTheLibrary
 from penguin.memory import ConversationRepository
 from penguin.model import ChatMessage, build_adapter, probe_hardware
 from penguin.observability import configure_logging, get_logger
@@ -45,6 +47,10 @@ class ChatRequest(BaseModel):
 
 class EraseRequest(BaseModel):
     confirmation: str = Field(min_length=1, max_length=64)
+
+
+class ImportRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=1000)
 
 
 def _sse(payload: dict[str, object]) -> bytes:
@@ -82,6 +88,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     orchestrator = Orchestrator(adapter)
     audit = AuditLog(database)
     custodian = DataCustodian(database, audit)
+    library = KnowledgeLibrary(database, settings.docs_path, audit)
     app.state.settings = settings
     app.state.database = database
     app.state.conversations = conversations
@@ -89,6 +96,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.orchestrator = orchestrator
     app.state.audit = audit
     app.state.custodian = custodian
+    app.state.library = library
 
     def require_token(request: Request) -> None:
         """Every non-health route needs the bearer token.
@@ -212,6 +220,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             media_type="text/event-stream",
             headers={"cache-control": "no-store", "x-conversation-id": conversation_id},
         )
+
+    @app.get("/api/v1/knowledge", dependencies=[Depends(require_token)])
+    def list_documents() -> dict[str, object]:
+        return {
+            "documents": [document.as_dict() for document in library.documents()],
+            "root": str(settings.docs_path),
+            "note": "The library reads only inside root, and stores text locally.",
+        }
+
+    @app.post("/api/v1/knowledge/import", dependencies=[Depends(require_token)])
+    def import_document(body: ImportRequest) -> dict[str, object]:
+        try:
+            document = library.import_file(body.path)
+        except OutsideTheLibrary as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except FileNotFoundError as error:
+            raise HTTPException(status_code=404, detail=f"Not found: {body.path}") from error
+        return {"document": document.as_dict()}
+
+    @app.get("/api/v1/knowledge/search", dependencies=[Depends(require_token)])
+    def search_knowledge(q: str, limit: int = 5) -> dict[str, object]:
+        return library.context(q, limit)
+
+    @app.delete("/api/v1/knowledge/{document_id}", dependencies=[Depends(require_token)])
+    def delete_document(document_id: str) -> dict[str, object]:
+        if not library.delete(document_id):
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return {"deleted": document_id}
 
     @app.get("/api/v1/privacy", dependencies=[Depends(require_token)])
     def privacy_summary() -> dict[str, object]:
