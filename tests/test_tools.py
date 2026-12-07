@@ -1,4 +1,4 @@
-"""The tool registry: declarations, permissions, refusals — and no execution."""
+"""The tool registry and the engine, end to end through the API."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,6 +15,7 @@ def a_spec(**overrides) -> ToolSpec:
         "input_schema": {"path": "string"},
         "risk": Risk.READ,
         "scope": "/documents",
+        "required": ("path",),
     }
     fields.update(overrides)
     return ToolSpec(**fields)
@@ -59,6 +60,14 @@ def test_a_call_outside_the_declared_arguments_is_refused():
     assert registry.validate("files.read", {"path": 7})
 
 
+def test_a_required_argument_is_not_optional():
+    registry = default_registry("/documents")
+    assert registry.validate("files.read", {}) == ["'files.read' needs 'path'"]
+    assert registry.validate("files.write", {"path": "a.md"}) == [
+        "'files.write' needs 'text'"
+    ]
+
+
 def test_an_unknown_tool_is_refused():
     assert ToolRegistry().validate("shell.run", {}) == ["'shell.run' is not registered"]
 
@@ -80,7 +89,10 @@ def test_the_api_lists_tools_with_their_permissions(settings):
     assert by_name["files.delete"]["risk"] == "destructive"
     assert by_name["files.delete"]["scope"] == str(settings.docs_path)
     assert by_name["search.web"]["enabled"] is False
-    assert "not wired" in body["execution"]
+    assert by_name["files.read"]["handler"] is True
+    assert by_name["search.web"]["handler"] is False
+    assert "owner's approval" in body["execution"]
+    assert "not registered" in body["note"]
 
 
 def test_the_api_refuses_the_tools_list_without_a_token(settings):
