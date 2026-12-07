@@ -1,10 +1,11 @@
 """The local API. Versioned, authenticated, loopback by default.
 
 Health proves the process, the database and the token path; chat answers through
-the orchestrator and streams its plan and sources; knowledge imports, searches,
-reindexes and deletes the owner's own files; tools are declared with their
-permissions; and custody routes give the owner their data: privacy summary, audit
-trail, export, deletion and a gated erase.
+the orchestrator and streams its plan, its tools and its sources; knowledge
+imports, searches, reindexes and deletes the owner's own files; tools are
+declared with their permissions and executed only through the engine; and
+custody routes give the owner their data: privacy summary, audit trail, export,
+deletion and a gated erase.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from penguin.privacy.data import ERASE_CONFIRMATION
 from penguin.reasoning import verify_plan
 from penguin.security import AuditLog
 from penguin.storage import Database
-from penguin.tools import default_registry
+from penguin.tools import ToolEngine, default_registry
 
 logger = get_logger("penguin.api")
 
@@ -92,10 +93,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     audit = AuditLog(database)
     custodian = DataCustodian(database, audit)
     library = KnowledgeLibrary(database, settings.docs_path, audit)
-    # The orchestrator reads the owner's own documents for every turn, so a
-    # retrieved fact can be told apart from an assumption.
+    engine = ToolEngine(registry, audit)
+    # The orchestrator reads the owner's own documents and runs only the tool
+    # steps the engine allows, so a retrieved fact and a real action stay apart.
     orchestrator = Orchestrator(
-        adapter, available_tools=registry.enabled(), library=library
+        adapter,
+        available_tools=registry.enabled(),
+        library=library,
+        engine=engine,
     )
     app.state.settings = settings
     app.state.database = database
@@ -106,6 +111,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.custodian = custodian
     app.state.library = library
     app.state.registry = registry
+    app.state.engine = engine
 
     def require_token(request: Request) -> None:
         """Every non-health route needs the bearer token.
@@ -229,6 +235,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 "verification": event["verification"],
                             }
                         )
+                    elif kind == "tool":
+                        yield _sse({"event": "tool", "results": event["results"]})
                     elif kind == "sources":
                         found = event["sources"]
                         if found:
@@ -267,17 +275,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/tools", dependencies=[Depends(require_token)])
     def list_tools() -> dict[str, object]:
-        """What tools exist, what each may touch, and what needs approval.
-
-        Declarations only: the engine is not wired, so nothing here can act.
-        """
+        """What tools exist, what each may touch, and what needs approval."""
         return {
-            "tools": registry.describe(),
-            "execution": "declared only; the tool engine is not wired yet",
-            "note": (
-                "A write, destructive or external tool requires the owner's approval. "
-                "shell.run is not registered at all."
+            "tools": engine.describe(),
+            "execution": (
+                "the engine runs a read tool inside its scope; a write, destructive "
+                "or external tool is refused without the owner's approval for that call"
             ),
+            "note": "shell.run is not registered at all, and search.web is disabled.",
         }
 
     @app.get("/api/v1/knowledge", dependencies=[Depends(require_token)])
