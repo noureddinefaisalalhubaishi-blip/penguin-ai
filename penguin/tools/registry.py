@@ -1,13 +1,12 @@
 """The tool registry: declarations, permissions, and nothing else.
 
-Phase 5 starts here. A tool is *declared*, not executed: this module holds the
-contract from ``docs/TOOL_SYSTEM_SPECIFICATION.md`` and refuses a declaration
-that is incomplete. Execution arrives with the engine, and until then a plan that
-names a registered tool is still refused with a stated reason.
+Phase 5 starts here, and the engine (``engine``) is what acts. A tool is
+declared here with the contract from ``docs/TOOL_SYSTEM_SPECIFICATION.md``, and a
+declaration that is incomplete is refused.
 
 The registry is data the owner can read at ``GET /api/v1/tools``. Registering a
-tool is not a way to gain a permission: risk, scope and approval are declared
-here, checked by the planner, and audited when a call happens.
+tool is not a way to gain a permission: risk, scope, required arguments and
+approval are declared here and enforced on every call.
 """
 
 from __future__ import annotations
@@ -34,6 +33,7 @@ class ToolSpec:
     input_schema: dict[str, str]
     risk: Risk
     scope: str
+    required: tuple[str, ...] = ()
     enabled: bool = True
 
     @property
@@ -48,6 +48,7 @@ class ToolSpec:
             "input_schema": self.input_schema,
             "risk": self.risk.value,
             "scope": self.scope,
+            "required": list(self.required),
             "requires_approval": self.requires_approval,
             "enabled": self.enabled,
         }
@@ -87,7 +88,8 @@ class ToolRegistry:
             return [f"'{name}' is not registered"]
         if not spec.enabled:
             return [f"'{name}' is disabled"]
-        problems = [
+        problems = [f"'{name}' needs '{key}'" for key in spec.required if key not in arguments]
+        problems += [
             f"'{name}' does not take '{key}'" for key in arguments if key not in spec.input_schema
         ]
         for key, kind in spec.input_schema.items():
@@ -117,6 +119,7 @@ def default_registry(documents_root: str) -> ToolRegistry:
             input_schema={"path": "string"},
             risk=Risk.READ,
             scope=documents_root,
+            required=("path",),
         )
     )
     registry.register(
@@ -126,6 +129,7 @@ def default_registry(documents_root: str) -> ToolRegistry:
             input_schema={"path": "string"},
             risk=Risk.READ,
             scope=documents_root,
+            required=("path",),
         )
     )
     registry.register(
@@ -135,6 +139,7 @@ def default_registry(documents_root: str) -> ToolRegistry:
             input_schema={"path": "string", "text": "string"},
             risk=Risk.WRITE,
             scope=documents_root,
+            required=("path", "text"),
         )
     )
     registry.register(
@@ -144,6 +149,7 @@ def default_registry(documents_root: str) -> ToolRegistry:
             input_schema={"path": "string"},
             risk=Risk.DESTRUCTIVE,
             scope=documents_root,
+            required=("path",),
         )
     )
     registry.register(
@@ -152,6 +158,7 @@ def default_registry(documents_root: str) -> ToolRegistry:
             description="Search a web address the owner configures. Off by default.",
             input_schema={"query": "string"},
             risk=Risk.EXTERNAL,
+            required=("query",),
             scope="none: no host is configured",
             enabled=False,
         )
