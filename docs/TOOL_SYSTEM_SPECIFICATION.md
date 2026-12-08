@@ -91,6 +91,16 @@ The engine is implemented in `penguin/tools/engine.py`, the approval store in
 in `penguin/tasks/worker.py`, process isolation in `penguin/tools/isolation.py`
 and the owner key in `penguin/security/presence.py`.
 
+**Where a tool lives.** Since 0.3.0 each built-in tool is one module under
+`penguin/tools/builtin/`, named `<namespace>_<verb>.py`, holding its `NAME`, its
+`spec(documents_root)` declaration and, when it acts, its `run(arguments)` handler:
+`files_read.py`, `files_list.py`, `files_write.py`, `files_delete.py` and
+`search_web.py`. `default_registry()` and `default_handlers()` assemble them, so
+adding a tool is a new file and a line in `TOOL_MODULES`, never a change to the
+engine. A module without `run` is declared but not callable — that is how
+`search.web` is listed as present and unavailable. The procedure and the tests
+required before enabling a tool are in `docs/INTERNAL_FIRST.md`.
+
 **What is enforced, in this order, on every call:**
 
 1. the name is registered, and the tool is enabled;
