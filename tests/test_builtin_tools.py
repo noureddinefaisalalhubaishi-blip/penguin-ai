@@ -1,14 +1,14 @@
 """The built-in tools, one module per tool: the shape the owner asked for.
 
-A new tool is a new file in ``penguin/tools/builtin/`` with its own declaration,
+A new tool is a new file in ``tools/builtin/`` with its own declaration,
 its own handler and its own test. These tests hold that shape in place, so it does
 not drift back into one long file.
 """
 
 import importlib
 
-from penguin.tools.builtin import TOOL_MODULES, build, handlers
-from penguin.tools.registry import Risk, default_registry
+from tools.builtin import TOOL_MODULES, build, handlers
+from tools.registry import Risk, default_registry
 
 
 def test_every_tool_module_declares_exactly_one_name():
@@ -46,7 +46,7 @@ def test_a_declared_but_disabled_tool_has_no_handler():
 
 
 def test_the_builtin_handlers_are_the_shipped_handlers():
-    from penguin.tools.engine import default_handlers
+    from tools.engine import default_handlers
 
     assert set(default_handlers()) == {"files.read", "files.list", "files.write", "files.delete"}
     assert set(handlers()) == set(default_handlers())
@@ -61,7 +61,7 @@ def test_the_default_registry_is_built_from_the_builtin_modules():
 
 def test_a_new_tool_is_one_module_away():
     """The point of the layout: registering a tool does not touch the engine."""
-    new = importlib.import_module("penguin.tools.builtin.files_read")
+    new = importlib.import_module("tools.builtin.files_read")
     assert new.NAME == "files.read"
     assert callable(new.run)
 

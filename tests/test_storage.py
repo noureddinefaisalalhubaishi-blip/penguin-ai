@@ -1,4 +1,4 @@
-from penguin.storage import SCHEMA_VERSION, Database
+from storage import SCHEMA_VERSION, Database
 
 
 def test_migrations_reach_the_current_version(tmp_path):

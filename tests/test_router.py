@@ -1,8 +1,8 @@
 import pytest
 
-from penguin.model import ModelManifest, choose_model
-from penguin.model.hardware import HardwareProfile
-from penguin.model.router import ModelTooLargeError
+from model import ModelManifest, choose_model
+from model.hardware import HardwareProfile
+from model.router import ModelTooLargeError
 
 
 def hardware(ram: float) -> HardwareProfile:

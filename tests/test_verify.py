@@ -1,5 +1,5 @@
-from penguin.planning import build_plan
-from penguin.reasoning import verify_answer, verify_plan
+from intelligence.reasoning import build_plan
+from intelligence.reasoning import verify_answer, verify_plan
 
 
 def test_an_unregistered_tool_makes_the_plan_invalid():

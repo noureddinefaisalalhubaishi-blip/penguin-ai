@@ -12,8 +12,8 @@ supported way to back it up, and the limit is written where the owner will see i
 rather than discovered later.
 """
 
-from penguin.backup import MANIFEST_NAME, create_backup, restore_backup
-from penguin.storage import Database
+from backup import MANIFEST_NAME, create_backup, restore_backup
+from storage import Database
 
 
 def test_a_closed_database_survives_backup_and_restore(tmp_path, settings):

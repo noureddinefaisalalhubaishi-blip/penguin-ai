@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from penguin.model.hardware import device_name, probe_hardware
+from model.hardware import device_name, probe_hardware
 
 
 def a_phone(
@@ -136,7 +136,7 @@ def test_the_soc_name_is_recorded(tmp_path):
 
 
 def test_the_profile_keeps_its_original_fields_for_callers(tmp_path):
-    from penguin.model.hardware import HardwareProfile
+    from model.hardware import HardwareProfile
 
     profile = HardwareProfile(
         cpu_count=4, total_ram_gb=8.0, available_ram_gb=6.0, gpu_present=False, platform="linux"

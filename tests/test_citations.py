@@ -12,13 +12,13 @@ import pathlib
 import pytest
 from fastapi.testclient import TestClient
 
-from penguin.api import create_app
-from penguin.core import Orchestrator
-from penguin.knowledge import KnowledgeLibrary
-from penguin.model import StubModelAdapter
-from penguin.reasoning import verify_answer
-from penguin.security import AuditLog
-from penguin.storage import Database
+from api import create_app
+from intelligence.engine import Orchestrator
+from knowledge import KnowledgeLibrary
+from model import StubModelAdapter
+from intelligence.reasoning import verify_answer
+from security.audit import AuditLog
+from storage import Database
 
 VOCAB = """
 Penguin AI runs entirely on the owner's own machine and needs no vendor.

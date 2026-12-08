@@ -13,7 +13,7 @@ import tracemalloc
 
 import pytest
 
-from penguin.backup import (
+from backup import (
     MANIFEST_NAME,
     BackupCorrupt,
     BackupRefused,

@@ -7,8 +7,8 @@ import json
 
 from fastapi.testclient import TestClient
 
-from penguin.api import create_app
-from penguin.model import build_adapter
+from api import create_app
+from model import build_adapter
 
 
 def auth(settings) -> dict[str, str]:

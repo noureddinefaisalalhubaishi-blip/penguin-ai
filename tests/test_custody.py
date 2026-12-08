@@ -2,7 +2,7 @@
 
 from fastapi.testclient import TestClient
 
-from penguin.api import create_app
+from api import create_app
 from privacy.data import ERASE_CONFIRMATION
 
 

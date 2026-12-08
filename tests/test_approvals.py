@@ -8,10 +8,10 @@ pointing it at another scope, waiting until it expires, or calling from a crowd.
 import pytest
 from fastapi.testclient import TestClient
 
-from penguin.api import create_app
-from penguin.security import AuditLog
-from penguin.storage import Database
-from penguin.tools import ApprovalStore, ToolEngine, default_registry, fingerprint
+from api import create_app
+from security.audit import AuditLog
+from storage import Database
+from tools import ApprovalStore, ToolEngine, default_registry, fingerprint
 
 
 @pytest.fixture()
@@ -325,7 +325,7 @@ def test_concurrent_requests_and_grants_stay_consistent(world):
 # ---- request limits --------------------------------------------------------
 
 def test_the_request_rate_is_capped(world):
-    from penguin.tools.approvals import MAX_REQUESTS_PER_MINUTE, ApprovalRefused
+    from security.approvals import MAX_REQUESTS_PER_MINUTE, ApprovalRefused
 
     registry, root, database, audit = world
     engine, approvals = build(registry, database, audit)
@@ -338,7 +338,7 @@ def test_the_request_rate_is_capped(world):
 
 
 def test_the_pending_list_is_capped(world):
-    from penguin.tools.approvals import MAX_PENDING, ApprovalRefused
+    from security.approvals import MAX_PENDING, ApprovalRefused
 
     registry, root, database, audit = world
     engine, approvals = build(registry, database, audit)
@@ -362,7 +362,7 @@ def test_the_pending_list_is_capped(world):
 
 
 def test_the_api_answers_429_when_the_request_rate_is_spent(settings):
-    from penguin.tools.approvals import MAX_REQUESTS_PER_MINUTE
+    from security.approvals import MAX_REQUESTS_PER_MINUTE
 
     client = TestClient(create_app(settings))
     headers = {"Authorization": f"Bearer {settings.api_token()}"}
@@ -447,7 +447,7 @@ def test_cancelling_also_needs_the_owner_key(settings):
 def test_the_owner_key_is_compared_in_constant_time():
     import inspect
 
-    from penguin.security import presence
+    from security import owner_confirmation as presence
 
     source = inspect.getsource(presence.OwnerPresence.verify)
     assert "hmac.compare_digest" in source

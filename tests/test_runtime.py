@@ -22,8 +22,8 @@ from pathlib import Path
 
 import pytest
 
-from penguin.model.adapter import ChatMessage, StubModelAdapter, build_adapter
-from penguin.runtime import (
+from model.adapter import ChatMessage, StubModelAdapter, build_adapter
+from runtime import (
     ChatTurn,
     CompletionRequest,
     LlamaCppBackend,

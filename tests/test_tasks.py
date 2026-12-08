@@ -3,10 +3,10 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from penguin.api import create_app
-from penguin.security import AuditLog
-from penguin.storage import Database
-from penguin.tasks import Quotas, TaskQueue, TaskRefused
+from api import create_app
+from security.audit import AuditLog
+from storage import Database
+from tasks import Quotas, TaskQueue, TaskRefused
 
 
 @pytest.fixture()

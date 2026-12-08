@@ -17,8 +17,8 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timezone
 
-from penguin.security import AuditLog
-from penguin.storage import Database
+from security.audit import AuditLog
+from storage import Database
 
 ERASE_CONFIRMATION = "ERASE ALL PENGUIN DATA"
 

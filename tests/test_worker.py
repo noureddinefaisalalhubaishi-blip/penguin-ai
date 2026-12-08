@@ -2,9 +2,9 @@
 
 import pytest
 
-from penguin.security import AuditLog
-from penguin.storage import Database
-from penguin.tasks import (
+from security.audit import AuditLog
+from storage import Database
+from tasks import (
     STEP_DONE,
     STEP_NEEDS_APPROVAL,
     Quotas,
@@ -153,7 +153,7 @@ def test_an_empty_queue_gives_an_idle_worker(world):
 
 def test_a_tool_step_still_needs_the_engine_and_an_approval(world):
     """Resuming after an approval does not bypass the tool engine."""
-    from penguin.tools import ApprovalStore, ToolEngine, default_registry
+    from tools import ApprovalStore, ToolEngine, default_registry
 
     queue, root, database = world
     (root / "a.md").write_text("old", encoding="utf-8")

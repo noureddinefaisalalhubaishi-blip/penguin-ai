@@ -20,8 +20,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from penguin.api import create_app
-from penguin.runtime import (
+from api import create_app
+from runtime import (
     ChatTurn,
     CompletionRequest,
     LocalModelRuntime,
@@ -32,7 +32,7 @@ from penguin.runtime import (
     selection_report,
     wants_runtime,
 )
-from penguin.runtime.llamacpp import LlamaCppBackend
+from runtime.llamacpp import LlamaCppBackend
 
 
 def request() -> CompletionRequest:
@@ -59,7 +59,7 @@ def test_by_default_the_factory_returns_the_adapter_it_always_did(monkeypatch) -
 
 def test_asking_for_the_runtime_returns_a_runtime_adapter_when_it_can_answer(monkeypatch) -> None:
     """Configured and available: the runtime serves, through the old contract."""
-    from penguin.runtime import NullBackend
+    from runtime import NullBackend
 
     fresh_env(monkeypatch)
     monkeypatch.setenv("PENGUIN_RUNTIME", "llamacpp")
@@ -72,7 +72,7 @@ def test_asking_for_the_runtime_returns_a_runtime_adapter_when_it_can_answer(mon
 
 def test_an_unavailable_runtime_falls_back_visibly(monkeypatch) -> None:
     """Configured but not available: the transport serves, and says why."""
-    import penguin.runtime.factory as factory
+    import runtime.factory as factory
 
     fresh_env(monkeypatch)
     monkeypatch.setenv("PENGUIN_RUNTIME", "llamacpp")
@@ -210,7 +210,7 @@ def test_a_generation_failure_is_a_refusal(tmp_path: Path, monkeypatch) -> None:
 def test_an_unknown_engine_still_raises_when_a_runtime_is_built(monkeypatch) -> None:
     fresh_env(monkeypatch)
     monkeypatch.setenv("PENGUIN_RUNTIME", "magic")
-    from penguin.runtime import build_runtime
+    from runtime import build_runtime
 
     with pytest.raises(RuntimeUnavailable):
         build_runtime()

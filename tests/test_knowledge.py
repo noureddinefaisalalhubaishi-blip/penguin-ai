@@ -3,12 +3,12 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from penguin.api import create_app
-from penguin.knowledge import KnowledgeLibrary, cosine, embed
-from penguin.knowledge.library import OutsideTheLibrary, chunk_text
-from penguin.knowledge.pdf import UnsupportedPdf
-from penguin.security import AuditLog
-from penguin.storage import Database
+from api import create_app
+from knowledge import KnowledgeLibrary, cosine, embed
+from knowledge.library import OutsideTheLibrary, chunk_text
+from knowledge.pdf import UnsupportedPdf
+from security.audit import AuditLog
+from storage import Database
 
 
 VOCAB = """

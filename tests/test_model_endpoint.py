@@ -4,9 +4,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from penguin.api import create_app
-from penguin.model import build_adapter
-from penguin.model.endpoint import EndpointRefused, classify, check
+from api import create_app
+from model import build_adapter
+from model.endpoint import EndpointRefused, classify, check
 
 
 @pytest.fixture()
@@ -46,7 +46,7 @@ def test_the_default_endpoint_is_on_this_machine(env):
 
 
 def test_a_remote_endpoint_falls_back_to_the_stub(env):
-    from penguin.model import adapter
+    from model import adapter
 
     env.setenv("PENGUIN_MODEL_URL", "https://api.example.com/v1")
     built = build_adapter()
@@ -58,7 +58,7 @@ def test_a_remote_endpoint_falls_back_to_the_stub(env):
 def test_a_remote_endpoint_is_used_only_with_the_owners_explicit_setting(env):
     env.setenv("PENGUIN_MODEL_URL", "https://api.example.com/v1")
     env.setenv("PENGUIN_ALLOW_REMOTE_MODEL", "1")
-    from penguin.model import adapter
+    from model import adapter
 
     assert build_adapter().name == "openai-compatible"
     assert adapter.LAST_REFUSAL is None

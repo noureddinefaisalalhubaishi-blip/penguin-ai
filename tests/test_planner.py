@@ -1,5 +1,5 @@
-from penguin.planning import StepKind, build_plan
-from penguin.planning.planner import detect_intent, split_steps
+from intelligence.reasoning import StepKind, build_plan
+from intelligence.reasoning.planner import detect_intent, split_steps
 
 
 def test_a_question_is_one_answer_step():

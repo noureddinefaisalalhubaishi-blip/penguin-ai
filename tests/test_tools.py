@@ -3,9 +3,9 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from penguin.api import create_app
-from penguin.tools import Risk, ToolRegistry, ToolSpec, default_registry
-from penguin.tools.registry import InvalidTool
+from api import create_app
+from tools import Risk, ToolRegistry, ToolSpec, default_registry
+from tools.registry import InvalidTool
 
 
 def a_spec(**overrides) -> ToolSpec:
@@ -103,9 +103,9 @@ def test_the_api_refuses_the_tools_list_without_a_token(settings):
 
 
 def test_the_engine_reports_a_tools_permissions(settings):
-    from penguin.security import AuditLog as _Audit
-    from penguin.storage import Database as _Db
-    from penguin.tools import ToolEngine
+    from security.audit import AuditLog as _Audit
+    from storage import Database as _Db
+    from tools import ToolEngine
 
     database = _Db(settings.db_path)
     registry = default_registry(str(settings.docs_path))

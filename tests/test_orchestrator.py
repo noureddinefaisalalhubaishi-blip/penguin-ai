@@ -1,7 +1,7 @@
 import asyncio
 
-from penguin.core import Orchestrator
-from penguin.model import ChatMessage, StubModelAdapter
+from intelligence.engine import Orchestrator
+from model import ChatMessage, StubModelAdapter
 
 
 def run(request, history=None, tools=None):

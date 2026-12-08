@@ -6,7 +6,7 @@
     penguin restore --from ~/penguin-backup.tar.gz --into ~/restored
 
 Prints the token file location, never the token itself. ``backup`` and ``restore``
-are the CLI B-011 asked for: the module in ``penguin/backup/`` is tested, and these
+are the CLI B-011 asked for: the module in ``backup/`` is tested, and these
 two commands are the only way the shipped code reaches it. No timer, no automatic
 backup, and nothing runs on the server side.
 """
@@ -18,7 +18,7 @@ import json
 import sys
 
 from penguin.config import get_settings
-from penguin.observability import configure_logging
+from monitoring import configure_logging
 
 
 def _serve(args: argparse.Namespace) -> int:
@@ -29,7 +29,7 @@ def _serve(args: argparse.Namespace) -> int:
 
     import uvicorn
 
-    from penguin.api import create_app
+    from api import create_app
 
     print(f"PENGUIN AI data directory: {settings.home}")
     print(f"API token file: {settings.token_path} (send it as 'Authorization: Bearer …')")
@@ -40,7 +40,7 @@ def _serve(args: argparse.Namespace) -> int:
 
 def _backup(destination: str) -> int:
     """Write one archive of the data folder. A refusal is reported, never raised."""
-    from penguin.backup import BackupError, create_backup
+    from backup import BackupError, create_backup
 
     settings = get_settings()
     try:
@@ -55,7 +55,7 @@ def _backup(destination: str) -> int:
 
 def _restore(archive: str, into: str) -> int:
     """Extract an archive into an empty folder, verifying every file as it writes."""
-    from penguin.backup import BackupError, restore_backup
+    from backup import BackupError, restore_backup
 
     try:
         summary = restore_backup(archive, into)

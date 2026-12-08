@@ -9,11 +9,11 @@ import time
 
 import pytest
 
-from penguin.core import Orchestrator
-from penguin.model import StubModelAdapter
-from penguin.security import AuditLog
-from penguin.storage import Database
-from penguin.tools import ApprovalStore, Risk, ToolEngine, ToolSpec, default_registry
+from intelligence.engine import Orchestrator
+from model import StubModelAdapter
+from security.audit import AuditLog
+from storage import Database
+from tools import ApprovalStore, Risk, ToolEngine, ToolSpec, default_registry
 
 SECRET = "the owner's private sentence, which must never reach the log"
 

@@ -3,11 +3,11 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from penguin.api import create_app
+from api import create_app
 from privacy import DataCustodian, EraseRequiresConfirmation
 from privacy.data import ERASE_CONFIRMATION
-from penguin.security import AuditLog
-from penguin.storage import Database
+from security.audit import AuditLog
+from storage import Database
 
 
 @pytest.fixture()
@@ -23,7 +23,7 @@ def custodian(db):
 
 
 def add_conversation(db, text="hello"):
-    from penguin.memory import ConversationRepository
+    from conversations import ConversationRepository
 
     repo = ConversationRepository(db)
     conversation_id = repo.create(title=text)
