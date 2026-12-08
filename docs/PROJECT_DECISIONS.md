@@ -20,10 +20,20 @@ Decided at project start. PENGUIN AI runs on the owner's machine, needs no exter
 AI API, no subscription and no credit, and no commercial provider is required.
 Optional integrations must be removable without stopping the system.
 
-### D-002 — Its own repository, public under MIT
+### D-002 — Its own repository, private, MIT for our own code
 
-`penguin-ai` is an independent repository, public, MIT. It is not an extension of any
-other application.
+Decided at project start as an independent repository; **amended 2026-12-08 by the
+owner**: `penguin-ai` is private. The code we write is MIT (`LICENSE`), but it is not
+published: the repository is the owner's, and publishing it — or making it public
+again — needs his explicit approval, like every other reserved decision. It is not an
+extension of any other application, and third-party components inside it keep their
+own licences (`docs/THIRD_PARTY.md`).
+
+Changing visibility has one consequence to remember: GitHub turns off secret scanning
+and push protection on a private repository without Advanced Security, so those checks
+no longer guard the commits. The protection is ours instead — no secret is written to
+a file, `.env` files are never searched or committed, and `tests/test_privacy.py` and
+`tests/test_custody.py` are the tests that fail when that changes.
 
 ### D-003 — Schema v2 is frozen: no migration without approval
 
@@ -70,12 +80,38 @@ Decided 2026-12-07. No feature is added because it looks useful, no existing fea
 is removed, and no system design changes without the owner's reason-and-approval. An
 idea is recorded as proposed and waits.
 
+### D-010 — Internal first: our functions are built in this repository
+
+Decided 2026-12-08 by the owner. Every basic function of PENGUIN AI is written,
+tested and documented inside this repository, and no external tool or service is
+called to do a job that could be built here without the owner's explicit approval.
+Open-source libraries remain allowed when building the same thing here would be
+worse engineering, on four conditions: the licence is reviewed, it is recorded in
+`docs/THIRD_PARTY.md`, it stays removable, and it never becomes a mandatory
+external runtime. A component built on someone else's code is never described as
+exclusively ours. The seven steps for adding a tool, and the test to apply before
+accepting a dependency, are in `docs/INTERNAL_FIRST.md`.
+
+### D-011 — The model runner is vendored llama.cpp behind a wrapper of ours
+
+Decided 2026-12-08 by the owner, choosing option (a) of three offered. `llama.cpp`
+(MIT) is vendored under `vendor/llama.cpp/` with its licence and the exact commit
+recorded, and is reached only through our own wrapper in `penguin/runtime/`, which
+is the interface PENGUIN's model layer already speaks. The alternative — a pure
+Python engine — was rejected because it makes inference seconds per token on the
+target phone, and keeping PocketPal as the runtime was rejected because it makes a
+third-party application a mandatory part of our core function. This is not
+implemented yet: the vendoring, the wrapper and their tests are the next round.
+
 ## Proposed — recorded, not approved, not implemented
 
 - **P-001** A scheduler that runs the task worker on a timer (explicitly declined for
   now by D-004; kept here so it is not lost).
-- **P-002** A built-in local model runner, one command, for the target machine.
+- **P-002** A built-in local model runner, one command, for the target machine
+  (**decided**: see D-011; not implemented yet, tracked as B-005).
 - **P-003** Encryption at rest with the owner's key (see B-003).
-- **P-004** Backup and restore proven by a test (see B-004).
+- **P-004** Backup and restore proven by a test (see B-004)
+  (**implemented in 0.3.0** as `penguin/backup/` with 15 tests; scheduling and API
+  access are still open, see B-011).
 - **P-005** A semantic embedding behind the existing interface (see B-002).
 - **P-006** OCR for scanned documents, optional and off by default (see B-001).
