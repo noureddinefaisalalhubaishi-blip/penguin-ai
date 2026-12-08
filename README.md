@@ -84,6 +84,9 @@ Tests: `python3 -m pytest` -> 194 passed. Remaining gaps are listed in
 | `docs/IMPLEMENTATION_PLAN.md` | phases to completion, and the order of work |
 | `docs/DEVELOPMENT_BACKLOG.md` | every issue found: priority, status, and the test its fix needs |
 | `docs/PROJECT_DECISIONS.md` | the owner's decisions, and ideas recorded but not approved |
+| `docs/INTERNAL_FIRST.md` | the internal-first rule (D-010), and the seven steps for a new tool |
+| `docs/THIRD_PARTY.md` | every third-party component, its licence and where it is used |
+| `docs/CHANGELOG.md` | one entry per round: what changed, what was tested, what is open |
 
 ## License
 

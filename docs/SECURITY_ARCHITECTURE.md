@@ -71,3 +71,32 @@ audited when it is granted or refused.
 Encryption at rest, rate limiting, per-device sessions, token rotation, backups,
 sandboxing of a shell tool, and multi-user access. Each is a Phase 8 item and is
 listed as a gap in `docs/PRIVACY.md` and `docs/ACCEPTANCE_CRITERIA.md`.
+
+## 10. Secret scanning, now that GitHub's is off
+
+The repository is private (D-002, amended 2026-12-08). On a private repository
+without GitHub Advanced Security, GitHub turns off **secret scanning** and **push
+protection**: nothing upstream refuses a commit that contains a token any more. That
+is a real loss of a guard, recorded here rather than discovered later.
+
+What replaces it, inside the repository:
+
+- `tests/test_no_secrets.py` — three tests that walk the working tree and fail the
+  build if they find a token shape (`ghp_`, `github_pat_`, `gho_`, `sk-`, `AKIA`,
+  `xoxb-`, `AIza`), a `BEGIN … PRIVATE KEY` block, or an assignment of a long value
+  to `api_key` / `secret` / `password` / `access_token`; and if a real `.env` file,
+  a `.pem` / `.key` / `.p12` / `.pfx` file, `id_rsa`, `id_ed25519` or `owner.key`
+  exists anywhere in the tree. `.env.example` is a template and is allowed.
+- the rule that a secret is never written into a file at all: the bearer token is
+  generated at start-up and printed once, the owner key lives in
+  `~/.penguin/owner.key` (0600) and is never logged (D-005).
+- `.env` files are excluded from every search and every commit by policy; the
+  template documents the variables and nothing else.
+
+The scan is literal and narrow on purpose: it catches what a machine can refuse, not
+what a person would notice. It runs with the rest of the suite, so a leak has to pass
+232+ green tests to reach `main`, and a red one names the file.
+
+What it does not do: search the history that is already pushed (a secret committed
+and removed is still in the log, and rotating it is the only fix), scan images or
+binaries, or replace reading a diff before it is committed.
