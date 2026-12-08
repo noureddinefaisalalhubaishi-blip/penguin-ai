@@ -3,7 +3,7 @@
 from fastapi.testclient import TestClient
 
 from penguin.api import create_app
-from penguin.privacy.data import ERASE_CONFIRMATION
+from privacy.data import ERASE_CONFIRMATION
 
 
 def test_a_task_goal_is_exported_and_erased(settings):

@@ -4,8 +4,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from penguin.api import create_app
-from penguin.privacy import DataCustodian, EraseRequiresConfirmation
-from penguin.privacy.data import ERASE_CONFIRMATION
+from privacy import DataCustodian, EraseRequiresConfirmation
+from privacy.data import ERASE_CONFIRMATION
 from penguin.security import AuditLog
 from penguin.storage import Database
 

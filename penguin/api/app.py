@@ -34,8 +34,8 @@ from penguin.model.adapter import endpoint_report
 from penguin.runtime.factory import build_model, selection_report
 from penguin.observability import configure_logging, get_logger
 from penguin.planning import build_plan
-from penguin.privacy import DataCustodian, EraseRequiresConfirmation
-from penguin.privacy.data import ERASE_CONFIRMATION
+from privacy import DataCustodian, EraseRequiresConfirmation
+from privacy.data import ERASE_CONFIRMATION
 from penguin.reasoning import verify_plan
 from penguin.security import AuditLog, OwnerPresence
 from penguin.security.presence import HEADER as OWNER_HEADER
