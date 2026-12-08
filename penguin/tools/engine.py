@@ -44,7 +44,7 @@ TRUNCATED = "\n[output truncated: the tool sent more than the limit]"
 
 
 class ScopeViolation(ValueError):
-    """Raised by a handler when a path is not his scope."""
+    """Raised by a handler when a path is not inside its scope."""
 
 
 @dataclass(frozen=True)
