@@ -105,62 +105,17 @@ class ToolRegistry:
 
 
 def default_registry(documents_root: str) -> ToolRegistry:
-    """The tools the shipped configuration declares.
+    """The tools the shipped configuration declares, built from ``builtin``.
+
+    The declarations live one per module in ``penguin/tools/builtin/``; this
+    function stays here so existing callers keep one name to import. The import
+    is local because ``builtin`` imports this module for ``ToolSpec`` and
+    ``Risk``.
 
     ``shell.run`` is deliberately absent: it is destructive by default and
     disabled in the shipped configuration, and registering it here would grant
     what the owner never granted.
     """
-    registry = ToolRegistry()
-    registry.register(
-        ToolSpec(
-            name="files.read",
-            description="Read one text file inside the documents folder.",
-            input_schema={"path": "string"},
-            risk=Risk.READ,
-            scope=documents_root,
-            required=("path",),
-        )
-    )
-    registry.register(
-        ToolSpec(
-            name="files.list",
-            description="List the documents folder.",
-            input_schema={"path": "string"},
-            risk=Risk.READ,
-            scope=documents_root,
-            required=("path",),
-        )
-    )
-    registry.register(
-        ToolSpec(
-            name="files.write",
-            description="Create or replace one text file inside the documents folder.",
-            input_schema={"path": "string", "text": "string"},
-            risk=Risk.WRITE,
-            scope=documents_root,
-            required=("path", "text"),
-        )
-    )
-    registry.register(
-        ToolSpec(
-            name="files.delete",
-            description="Delete one file inside the documents folder.",
-            input_schema={"path": "string"},
-            risk=Risk.DESTRUCTIVE,
-            scope=documents_root,
-            required=("path",),
-        )
-    )
-    registry.register(
-        ToolSpec(
-            name="search.web",
-            description="Search a web address the owner configures. Off by default.",
-            input_schema={"query": "string"},
-            risk=Risk.EXTERNAL,
-            required=("query",),
-            scope="none: no host is configured",
-            enabled=False,
-        )
-    )
-    return registry
+    from penguin.tools.builtin import build
+
+    return build(documents_root)

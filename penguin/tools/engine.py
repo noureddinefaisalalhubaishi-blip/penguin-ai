@@ -44,7 +44,7 @@ TRUNCATED = "\n[output truncated: the tool sent more than the limit]"
 
 
 class ScopeViolation(ValueError):
-    """Raised by a handler when a path is not inside its scope."""
+    """Raised by a handler when a path is not his scope."""
 
 
 @dataclass(frozen=True)
@@ -83,37 +83,17 @@ def resolve_in_scope(scope: str, path: str) -> Path:
     return resolved
 
 
-def _read(arguments: dict[str, object]) -> str:
-    path = Path(str(arguments["path"]))
-    return path.read_text(encoding="utf-8", errors="replace")
-
-
-def _list(arguments: dict[str, object]) -> str:
-    path = Path(str(arguments["path"]))
-    names = sorted(item.name + ("/" if item.is_dir() else "") for item in path.iterdir())
-    return "\n".join(names)
-
-
-def _write(arguments: dict[str, object]) -> str:
-    path = Path(str(arguments["path"]))
-    path.write_text(str(arguments["text"]), encoding="utf-8")
-    return f"wrote {path.name}"
-
-
-def _delete(arguments: dict[str, object]) -> str:
-    path = Path(str(arguments["path"]))
-    path.unlink()
-    return f"deleted {path.name}"
-
-
 def default_handlers() -> dict[str, Callable[[dict[str, object]], str]]:
-    """The four file handlers. Every one receives a resolved path."""
-    return {
-        "files.read": _read,
-        "files.list": _list,
-        "files.write": _write,
-        "files.delete": _delete,
-    }
+    """The handlers that exist, from the one module per tool in ``builtin``.
+
+    The file handlers themselves moved with their declarations: a tool's
+    declaration and its action now live in the same file, and a tool that is
+    declared without a handler (``search.web``) contributes none. Every handler
+    still receives a path the engine already resolved against the scope.
+    """
+    from penguin.tools.builtin import handlers
+
+    return handlers()
 
 
 class ToolEngine:
