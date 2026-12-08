@@ -282,8 +282,6 @@ def _battery_temperature(root: Path) -> tuple[float | None, str | None]:
 
 def _thermal_state(root: Path) -> tuple[str, str | None]:
     """The hottest thermal zone, as ``cool`` / ``warm`` / ``hot`` / ``unknown``."""
-    for zone in []:
-        pass
     zones = sorted((root / "sys" / "class" / "thermal").glob("thermal_zone*"))
     if not zones:
         return "unknown", "no thermal zones are readable on this device"
