@@ -31,6 +31,7 @@ from penguin.knowledge.pdf import UnsupportedPdf
 from penguin.memory import ConversationRepository
 from penguin.model import ChatMessage, build_adapter, probe_hardware
 from penguin.model.adapter import endpoint_report
+from penguin.runtime.factory import build_model, selection_report
 from penguin.observability import configure_logging, get_logger
 from penguin.planning import build_plan
 from penguin.privacy import DataCustodian, EraseRequiresConfirmation
@@ -108,7 +109,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     conversations = ConversationRepository(database)
-    adapter = build_adapter()
+    adapter = build_model()
     registry = default_registry(str(settings.docs_path))
     audit = AuditLog(database)
     custodian = DataCustodian(database, audit)
@@ -222,6 +223,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "adapter": await adapter.health(),
             "endpoint": endpoint_report(),
             "hardware": probe_hardware().as_dict(),
+            "runtime": selection_report(),
         }
 
     @app.post("/api/v1/plan", dependencies=[Depends(require_token)])
@@ -521,6 +523,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "status": "ok",
             "database": database.health(),
             "settings": asdict(app.state.settings) | {"home": str(settings.home)},
+            "runtime": selection_report(),
         }
 
     return app
