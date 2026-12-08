@@ -98,8 +98,15 @@ only the approved scope is implemented.
 - Impact: a lost database is a lost history.
 - Proposed fix: a backup file the owner writes, plus a restore that is proven by a
   test on a copy.
-- Status: deferred
-- Tests needed: backup, wipe, restore, and the restored database answers health.
+- Status: **resolved in 0.3.0** — `penguin/backup/` (standard library only, one pass
+  per file, SHA-256 per file in a manifest, verified restore, refusals that hold).
+  Not reachable from the API and not scheduled; that is B-011.
+- Tests: `tests/test_backup.py`, 15 tests — copy and restore round trip, per-file
+  digests, refusal to overwrite an archive or a non-empty destination, tampered file
+  named, `..` member refused, symlink member refused, missing manifest refused, and
+  an 8 MiB file backed up under a 2 MiB traced peak. The "wipe and restore the real
+  database and answer health" case is **not** covered by a test yet: it needs the
+  database wiring that B-011 asks for.
 
 ### B-005 — No bundled local model runner
 
@@ -110,7 +117,8 @@ only the approved scope is implemented.
 - Impact: a fresh install answers with the stub until a server is started.
 - Proposed fix: a documented one-command runner, chosen once the target machine is
   known.
-- Status: deferred — waits on the owner's hardware decision
+- Status: deferred — **path decided 2026-12-08 (D-011)**: vendored `llama.cpp` under
+  `vendor/` behind our wrapper in `penguin/runtime/`. Not implemented.
 - Tests needed: the documented command starts a model and `/api/v1/models` reports
   it available.
 
@@ -161,6 +169,41 @@ only the approved scope is implemented.
 - Proposed fix: add OS version, architecture, GPU name, VRAM and free disk to the
   probe, read-only, with no new dependency and no command outside the standard
   library; state "unknown" rather than guessing.
-- Status: new
-- Tests needed: the probe returns those fields on Linux, and reports "unknown" for
-  VRAM when no GPU is present.
+- Status: **resolved in 0.3.0** — the probe now reports architecture, OS version
+  (the Android release when `build.prop` is readable, the kernel release
+  otherwise), GPU name and memory, free disk for a chosen path, big/small cores from
+  the kernel's CPU part numbers, battery temperature, thermal state, and virtual RAM
+  in its own field, never counted as RAM. Named limitations: an unrecognised CPU
+  part is left uncounted and noted; a phone's Adreno reports no VRAM and none is
+  invented; `build.prop` is usually unreadable without root, so the OS version is
+  the kernel release.
+- Tests: `tests/test_hardware.py`, 13 tests against a fake `/proc` and `/sys`
+  shaped like the target phone.
+
+### B-010 — The internal-first rule was not written anywhere in the repository
+
+- Part: `docs/`
+- Priority: P2
+- Cause: the rule existed in the owner's instructions and in this conversation, not
+  in a file the project reads before a change.
+- Impact: a later round could add a dependency or a service and still look
+  consistent with the documentation.
+- Proposed fix: record the decision and its procedure.
+- Status: **resolved in 0.3.0** — `docs/INTERNAL_FIRST.md` and decision D-010, with
+  `docs/THIRD_PARTY.md` as the register every dependency must appear in.
+- Tests needed: none (documentation), but the change that adds a dependency must
+  edit `docs/THIRD_PARTY.md` in the same commit.
+
+### B-011 — Backup exists but is not reachable, and has no schedule
+
+- Part: `penguin/backup/`, `penguin/cli.py`, `penguin/api/app.py`
+- Priority: P2
+- Cause: the module was built and tested as its own capability, and wiring it into
+  the API or the CLI is a scope decision that was not part of the approved round.
+- Impact: the owner cannot yet take a backup without writing Python.
+- Proposed fix: one CLI command (`penguin backup --to PATH`, `penguin restore
+  --from PATH --into DIR`) and, if the owner wants it, an owner-only API route that
+  writes to a path the owner names. No timer, no automatic backup.
+- Status: new — waits on the owner's decision
+- Tests needed: the CLI writes an archive of a temporary home and restores it into
+  an empty folder, with the whole suite still passing.
