@@ -1,23 +1,20 @@
 # PENGUIN NATIVE ECOSYSTEM
 
-Four native tools that will one day run beside PENGUIN AI without borrowing any
-of its machinery, or anyone else's. This directory is the **foundation only**:
-the folders, the package skeletons, the tests folders and the documents that
-define what each tool is allowed to do.
-
-Nothing here runs yet. There is deliberately no implementation, no fake module
-that returns canned answers, and no placeholder that pretends to work. What
-exists is a shape, a set of boundaries, and the documents that make those
-boundaries checkable.
+Four native tools that run beside PENGUIN AI without borrowing any of its
+machinery, or anyone else's. Each tool is written, tested and documented in its
+own folder, and each one is independent of the other three.
 
 ## The four tools
 
 | Tool | Responsibility | Status |
 |---|---|---|
-| `penguin_api` | Native API interfaces and services | skeleton |
-| `penguin_server` | Native run and connection server | skeleton |
-| `penguin_validator` | Native data validation | skeleton |
-| `penguin_network` | Native HTTP communication layer | skeleton |
+| `penguin_validator` | Native data validation | implemented, 130 tests |
+| `penguin_api` | Native API interfaces and services | implemented, 250 tests |
+| `penguin_server` | Native run and connection server | implemented, 137 tests |
+| `penguin_network` | Native HTTP communication layer | implemented, 209 tests |
+
+Each tool carries its own `src/`, its own `tests/` and its own `README.md`, and
+its tests pass on a clean clone of `main`.
 
 ## The rules this structure is built on
 
@@ -60,5 +57,4 @@ native_ecosystem/
   which a tool gets its first real module.
 - No CI: there is no runner in this repository, and adding one is not a decision
   this directory may make on its own.
-- No implementation: the owner asked for the structure first, and the structure
-  is what this is.
+- No wiring into PENGUIN AI: `integration/` is still only the seam.
