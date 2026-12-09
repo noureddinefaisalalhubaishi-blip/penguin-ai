@@ -50,6 +50,27 @@ controls here. Every row names a test in
 A signal handler only sets an event. `Server.stop` runs on the thread that owns
 the server, so no lock is taken inside a handler.
 
+## penguin_network: controls and the tests that prove them
+
+Every row names a test in `native_ecosystem/penguin_network/tests/` that fails
+if the control is removed. All network tests use a loopback server on port 0;
+none contacts the public internet.
+
+| Control | Test |
+|---|---|
+| Scheme allow-list, `https` by default | `test_network_policy.py::test_the_default_policy_allows_https_only`, `::test_http_is_opt_in` |
+| Host allow-list, exact and wildcard | `test_network_policy.py::test_an_exact_host_pattern`, `::test_a_wildcard_host_pattern` |
+| Metadata addresses refused | `test_network_security.py::test_a_metadata_address_is_refused` |
+| Private, loopback and unique-local addresses refused | `test_network_security.py::test_a_private_or_loopback_address_is_refused` |
+| Every resolved address is checked, not only the name | `test_network_policy.py::test_every_resolved_address_is_checked` |
+| A redirect to a forbidden host is refused | `test_network_security.py::test_a_redirect_to_a_forbidden_host_is_refused` |
+| Proxy environment variables are ignored | `test_network_security.py::test_proxy_environment_variables_are_ignored`, `::test_the_package_never_reads_a_proxy_variable` |
+| No ambient credentials | `test_network_security.py::test_a_request_carries_only_the_headers_it_was_given`, `::test_a_process_cookie_is_not_picked_up` |
+| Body cap enforced while reading | `test_network_security.py::test_the_body_cap_is_enforced_while_reading`, `test_network_client.py::test_a_declared_body_over_the_cap_is_refused_before_reading` |
+| Timeouts enforced | `test_network_security.py::test_the_read_timeout_is_enforced` |
+| No offending value in an error | `test_network_security.py::test_a_refused_host_is_not_echoed`, `::test_a_bad_header_value_is_not_echoed` |
+| No dynamic execution, no forbidden client, no logging | `test_network_security.py::test_the_package_has_no_dynamic_execution`, `::test_the_package_uses_no_forbidden_client`, `::test_the_package_does_not_log` |
+
 ## What this document is not
 
 It is not an audit of code that does not exist. When the first module of each
