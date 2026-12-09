@@ -92,7 +92,9 @@ def test_concurrent_requests(server_factory):
 def test_stats_count_a_completed_request(server_factory):
     server = server_factory(echo)
     exchange(server.address, b"x")
-    assert wait_for(lambda: server.stats().completed == 1)
+    assert wait_for(
+        lambda: server.stats().completed == 1 and server.stats().active == 0
+    )
     stats = server.stats()
     assert stats.accepted == 1
     assert stats.refused == 0
