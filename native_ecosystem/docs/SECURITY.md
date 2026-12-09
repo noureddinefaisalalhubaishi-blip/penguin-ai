@@ -28,6 +28,28 @@ threat model before there is code to violate it.
 5. **Refusals are specific, values are not.** "`port` must be 1–65535" is fine;
    echoing the offending token is not.
 
+## penguin_server: controls and the tests that prove them
+
+The server is the first tool with code, so it is the first to record its
+controls here. Every row names a test in
+`native_ecosystem/penguin_server/tests/` that fails if the control is removed.
+
+| Control | Test |
+|---|---|
+| Bind to loopback by default | `test_server_security.py::test_the_default_bind_is_loopback`, `::test_a_started_server_listens_on_loopback_only` |
+| A non-loopback bind needs a named choice | `test_server_security.py::test_a_non_loopback_bind_is_refused_without_the_named_choice` |
+| Bounded concurrency; excess connections refused at once | `test_server_security.py::test_the_connection_limit_is_enforced_under_a_burst`, `::test_a_refused_connection_is_closed_at_once` |
+| Idle timeout closes a silent connection | `test_server_security.py::test_an_idle_connection_is_closed_by_the_idle_timeout` |
+| Total read timeout bounds a slow sender | `test_server_security.py::test_a_slow_sender_is_cut_off_by_the_read_timeout` |
+| Oversized request cut off before the handler | `test_server_security.py::test_an_oversized_request_is_cut_off_before_the_handler` |
+| Shutdown is idempotent and thread-safe | `test_server_security.py::test_shutdown_twice_is_safe`, `::test_shutdown_from_two_threads_is_safe` |
+| No payload in an error, no logging | `test_server_security.py::test_a_handler_error_does_not_echo_the_payload`, `::test_the_package_does_not_log_payloads` |
+| No dynamic execution, no foreign import | `test_server_security.py::test_the_package_has_no_dynamic_execution`, `::test_the_package_imports_no_other_tool_and_no_framework` |
+| Refusals name the rule, not the value | `test_server_config.py::test_error_messages_do_not_echo_the_value` |
+
+A signal handler only sets an event. `Server.stop` runs on the thread that owns
+the server, so no lock is taken inside a handler.
+
 ## What this document is not
 
 It is not an audit of code that does not exist. When the first module of each
