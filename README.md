@@ -1,7 +1,7 @@
 # PENGUIN AI
 
 An independent, local-first personal AI platform.
-Owner: نور الدين فيصل الحبيشي.
+Owner: noureddinefaisal .
 
 PENGUIN AI is its own system: its own repository, model runtime, memory,
 knowledge store, tool engine, task engine, API and interface. It is **not** an
